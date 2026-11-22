@@ -8,9 +8,9 @@ plain-English account of each step. Step forward, step *backward*, or play it li
 
 Supports **Python, JavaScript, C, C++ and Java**.
 
-> **Status: work in progress.** Python, JavaScript, C and C++ tracing work locally; JavaScript needs
-> Node 20+, and C/C++ need GCC/G++ and GDB. Built wheels include these adapters. Java and browser-only
-> Lite are not implemented. See
+> **Status: work in progress.** Python, JavaScript, C, C++ and Java tracing work locally; JavaScript
+> needs Node 20+, C/C++ need GCC/G++ and GDB, and Java needs JDK 11+. Built wheels include these
+> adapters. Browser-only Lite is not implemented. See
 > [the verified audit](PROJECT_AUDIT.md) and [task tracker](TASK_TRACKER.md).
 
 ---
@@ -77,7 +77,10 @@ tracer can run unchanged inside Pyodide when the Lite profile lands.
 
 The C/C++ adapters ship in the wheel but require GCC/G++ and GDB on PATH at runtime. Native memory
 inspection is bounded; values GDB cannot read are marked unavailable rather than guessed. C++
-`std::map` reports its observed size but currently marks entries unavailable.
+`std::map` reports its observed size but currently marks entries unavailable. The Java JDI adapter
+ships as source in the wheel and requires JDK 11+ to compile user programs and launch JDWP locally.
+For Java, `memory_mb` caps the target JVM heap; Windows allows at least 512 MB separately for the
+JDI debugger/compiler process, not a whole-process-tree quota.
 
 **Do not bind it to a public interface.** flow_view runs the code you paste. `--host` exists for
 running it on a machine you reach over a trusted network, and its best-effort guards (filesystem and
@@ -97,7 +100,7 @@ code execution with a friendly interface.
 | JavaScript | local tracing, CRLF stdin and installed-wheel execution verified; requires Node 20+ |
 | C | GCC/GDB tracing, pointers, arrays, structs, stdin and reversible playback verified on Windows; other OS pending |
 | C++ | G++/GDB classes, constructors/destructors, pointers/references, vector/map visibility, exceptions, cin and replay verified on Windows; other OS pending |
-| Java | not yet runnable; toolchain availability is reported |
+| Java | JDK/JDI frames, arrays, objects, collections, exceptions, Scanner input, BST playback and wheel execution verified on Windows; Linux pending |
 | Lite profile (no install, in-browser) | not yet — needs Pyodide and JavaScript workers |
 
 The table below is the plan, not the present.

@@ -30,6 +30,9 @@
     },
     "cpp": {
       "stdout": "Name: Age: Ada 36\n"
+    },
+    "java": {
+      "stdout": "Name: Age: Ada 36\n"
     }
   }
 }

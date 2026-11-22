@@ -826,8 +826,38 @@ def run_cpp(case: Case) -> Trace:
     return run_native(case, "cpp")
 
 
+def run_java(case: Case) -> Trace:
+    """Launch the real JDI adapter and hold Java to the same schema and expectations."""
+    import subprocess
+    import tempfile
+
+    source = case.source_for("java")
+    assert source is not None
+    limits = case.expect.get("limits") or {}
+    helper = REPO / "adapters" / "java" / "FlowViewJdi.java"
+    with tempfile.TemporaryDirectory(prefix="flow_view_java_") as workdir:
+        program = Path(workdir) / "Main.java"
+        program.write_text(source, encoding="utf-8")
+        completed = subprocess.run(
+            ["java", "-Xmx256m", "--add-modules", "jdk.jdi", "--source", "11", str(helper),
+             "--source", str(program), "--max-steps", str(limits.get("max_steps", 200_000)),
+             "--wall-ms", str(limits.get("wall_ms", 30_000))],
+            input=case.expect.get("stdin") or "", capture_output=True, text=True,
+            timeout=120, cwd=workdir,
+        )
+    try:
+        records = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"Java adapter emitted invalid JSON: {completed.stderr[-1000:]}") from error
+    if not records or "session" not in records[0]:
+        raise RuntimeError(f"Java adapter produced no header: {completed.stderr[-1000:]}")
+    events = records[1:]
+    status = next((e["status"] for e in reversed(events) if e.get("t") == "run_end"), "error")
+    return Trace(records[0]["schema"], records[0]["session"], events, status)
+
+
 ADAPTERS: dict[str, Callable[[Case], Trace]] = {"python": run_python, "javascript": run_javascript,
-                                                  "c": run_c, "cpp": run_cpp}
+                                                  "c": run_c, "cpp": run_cpp, "java": run_java}
 
 
 def write_trace(case: Case, language: str, trace: Trace) -> Path:

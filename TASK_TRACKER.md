@@ -1,6 +1,6 @@
 # Flow_View task tracker
 
-Updated 2026-11-17. Branch `development/flow-view-completion`, based on `main` `3e7dc72`. Remote `origin` points to `https://github.com/Ganeshoffl/Flow_View.git`. Verified platform fix `efee4faa36db562e7cc7c4ae8717547de0921c5b`, audit/test checkpoint `29eff269cf05a360797cd7ac69aea6c9bfc18461`, portable-session milestone `9f22f2e88949c43e63a02d97c58118c61ea7a307`, tracker checkpoint `034efcbf14d14ab283bb5f59cae4f1b4a8bdd222`, and Windows job milestone `00945841067d2503453ab9d2f88b8fe31078e759` were pushed and confirmed by `git ls-remote`. Python cross-platform/performance gates remain open; none of these commits asserts a complete sandbox.
+Updated 2026-11-22. Branch `development/flow-view-completion`, based on `main` `3e7dc72`. Remote `origin` points to `https://github.com/Ganeshoffl/Flow_View.git`. Verified platform fix `efee4faa36db562e7cc7c4ae8717547de0921c5b`, audit/test checkpoint `29eff269cf05a360797cd7ac69aea6c9bfc18461`, portable-session milestone `9f22f2e88949c43e63a02d97c58118c61ea7a307`, tracker checkpoint `034efcbf14d14ab283bb5f59cae4f1b4a8bdd222`, and Windows job milestone `00945841067d2503453ab9d2f88b8fe31078e759` were pushed and confirmed by `git ls-remote`. Python cross-platform/performance gates remain open; none of these commits asserts a complete sandbox.
 
 ## Verified this session
 
@@ -25,6 +25,10 @@ Updated 2026-11-17. Branch `development/flow-view-completion`, based on `main` `
 
 - C++ Linux CI run `44025879190` passed container assertions but failed one exception test: an uncaught `std::runtime_error` surfaced as `SIGABRT`. The adapter now sets throw/catch breakpoints before execution and does not treat runtime-internal catches as user handlers; focused Windows exception tests pass. Linux recheck pending.
 
+- C++ Linux gate: GitHub Actions run `44026932123` for pushed `a2a2f27` completed **success** on 2026-11-21; `git ls-remote` matches the local hash. C++ passed Windows browser/wheel checks and Linux CI. macOS and broader STL/security/performance gates remain open.
+
+- Java Windows gate (2026-11-22): JDK11 JDI adapter, server capability/runner and wheel packaging verified. 16/16 applicable Java cases and 80/80 total corpus pass; schema/typecheck/build, full Python tests, 1700/1700 Vitest, backend comparison and web build pass. Targeted JDI tests cover recursion/returns, locals/statics, arrays, BST links, ArrayList/HashMap values, caught/uncaught exceptions, Scanner/BufferedReader prompts, step/memory/wall/output limits and valid partial traces. A Java 64 MB target heap produced a valid WebSocket `memory_limit` trace while the separate Windows Job allowance for the JDI debugger was reported as 512 MB. Installed wheel ran all five adapters from outside checkout. Headless Edge displayed Java BST with three nodes (plus real `args` array), accepted two live prompts, rewound/replayed identical output with zero page errors. Full Python suite emitted an inherited Windows asyncio transport cleanup warning. Linux CI/macOS remain unverified.
+
 ## Modified files and checkpoints
 
 The verified platform fix commit changed `packages/trace-schema/generate.py`, `adapters/python/flow_view_tracer/tracer.py`, `apps/server/flow_view_server/runner.py`, `apps/server/tests/test_server.py`, and `pyproject.toml`. The subsequent audit checkpoint added `PROJECT_AUDIT.md`, `IMPLEMENTATION_PLAN.md`, and `TASK_TRACKER.md`. The session milestone added three-question interactive socket verification, recovered a shadowed Python folding test, added `apps/web/src/traceFiles.ts` plus UI controls in `App.tsx` and `useLiveRun.ts`, added three saved-trace unit tests, and updated README and audit evidence. The Windows milestone added Job Object process/memory supervision and real Windows tests. The Python regression checkpoint `489a483` was pushed and confirmed. JavaScript changes and verification are recorded below; the prior statement that only this tracker was modified applied before that checkpoint.
@@ -34,9 +38,9 @@ The verified platform fix commit changed `packages/trace-schema/generate.py`, `a
 - Windows Job Object supervision was committed/pushed as `0094584`. Assignment follows spawn and remains best-effort; see `PROJECT_AUDIT.md` for the test evidence and limitations.
 - Python tracer and shared visualization meet the tested Windows language gate: 17/17 Python conformance cases, recursive live UI, 18 fixture rewinds, three-question interactive input and saved-file replay, step-limit and bounded-memory partial traces. Python adapter language milestone tests are now complete **for this Windows environment**; cross-cutting cold-seek/performance, Linux/macOS and malicious-code isolation remain explicitly open.
 - JavaScript CRLF conformance and full TS suite now pass locally. The adapter is bundled in the wheel and verified from an external install directory; Node 20+ is still required. CI wheel smoke is added but not yet run remotely.
-- C runtime tests, wheel, browser and Linux CI pass. C++ local gate passes; Linux CI remains unverified. Lite and Java adapters are not yet implemented.
-- Python, JavaScript and C commits were pushed and matched remote hashes; C++ is verified locally but not yet committed/pushed. Full-project gates remain open.
+- C/C++ runtime, wheel, browser and Linux CI gates pass. Java local gate passes; Linux CI remains pending. Lite is not yet implemented.
+- Python, JavaScript, C and C++ commits were pushed and matched remote hashes; full-project gates remain open.
 
 ## Exact next task
 
-Recheck C++ Linux CI after preserving uncaught exception metadata; fix remaining failures, confirm push and CI before Java. Cross-cutting performance, Lite/offline, macOS, clean-venv and full Ruff remain open.
+Commit/push the verified Java Windows milestone, confirm remote hash, then verify Linux CI and fix any platform failures before cross-cutting gates. Remaining roadmap: cold 100k seek, fold expansion, offline Lite/PWA, persistence/accessibility/packaging, macOS and full Ruff backlog.

@@ -80,14 +80,11 @@ class TestCapabilities:
         assert python["available"] is True
         assert python["version"]
 
-    def test_unbuilt_languages_say_so_and_name_the_phase(self, client: Any) -> None:
-        # A language that is merely not built yet must not look like a broken installation.
+    def test_all_languages_have_capability_entries(self, client: Any) -> None:
         payload = client.get("/api/capabilities").json()
-        for language in ("java",):
-            item = next(i for i in payload["languages"] if i["language"] == language)
-            assert item["available"] is False
-            assert item["reason"]
-            assert item["planned"]
+        assert {item["language"] for item in payload["languages"]} == {
+            "python", "javascript", "c", "cpp", "java"
+        }
 
     @needs_node
     def test_javascript_is_available(self, client: Any) -> None:
@@ -429,13 +426,26 @@ class TestRunning:
         assert validate_trace(document).valid
         assert check_trace_invariants(document).valid
 
-    def test_an_unbuilt_language_is_refused_clearly(self, client: Any) -> None:
-        result = run_program(client, "class Main {}", language="java")
-        assert result["errors"]
-        message = result["errors"][0]["message"]
-        assert "not available yet" in message
-        # And it says what *is* available, so the answer to "then what can I use" is in the same sentence.
-        assert "python" in message
+    def test_java_without_jdk_is_refused_clearly(
+        self, client: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import importlib
+        import shutil
+
+        cap = importlib.import_module("flow_view_server.capabilities")
+        original = shutil.which
+        monkeypatch.setattr(
+            cap.shutil, "which",
+            lambda name, *args, **kwargs: None if name in {"java", "javac"}
+            else original(name, *args, **kwargs),
+        )
+        cap.language_support.cache_clear()
+        try:
+            result = run_program(client, "class Main {}", language="java")
+            assert result["errors"]
+            assert "java" in result["errors"][0]["message"].lower()
+        finally:
+            cap.language_support.cache_clear()
 
     def test_a_language_nobody_has_heard_of_is_refused_rather_than_attempted(
         self, client: Any
@@ -532,6 +542,81 @@ class TestRunningCpp:
                     "session": result["header"]["session"], "events": events}
         assert validate_trace(document).valid
         assert check_trace_invariants(document).valid
+
+
+@pytest.mark.skipif(
+    not __import__("shutil").which("java") or not __import__("shutil").which("javac"),
+    reason="Java tracing requires a JDK",
+)
+class TestRunningJava:
+    def test_heap_and_output_over_websocket(self, client: Any) -> None:
+        result = run_program(
+            client,
+            "public class Main {\npublic static void main(String[] args){\n"
+            "int[] values={1,2};\nvalues[1]=3;\nSystem.out.println(values[1]);\n}\n}\n",
+            language="java",
+        )
+        assert not result["errors"], result["errors"]
+        events = result["events"]
+        assert result["header"]["session"]["language"] == "java"
+        assert any(e["t"] == "obj_new" and e["kind"] == "array" for e in events)
+        assert any(e["t"] == "obj_set" and e["key"] == "1"
+                   and e["value"] == {"prim": 3} for e in events)
+        assert "".join(e["text"] for e in events if e["t"] == "stdout") == "3\n"
+        assert events[-1]["status"] == "ok"
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": events}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_small_java_heap_limit_preserves_a_partial_trace(self, client: Any) -> None:
+        result = run_program(
+            client,
+            "public class Main {\npublic static void main(String[] args){\n"
+            "int before=1;\nbyte[] huge=new byte[128*1024*1024];\n}\n}\n",
+            language="java",
+            limits={"memory_mb": 64},
+        )
+        assert not result["errors"], result["errors"]
+        assert result["header"]["session"]["limits"]["memory_mb"] == 64
+        if sys.platform == "win32":
+            assert "Windows per-process committed-memory limit (512 MB)" in (
+                result["header"]["session"]["guards_active"]
+            )
+        assert any(e["t"] == "var_set" and e["name"] == "before" for e in result["events"])
+        assert any(e["t"] == "exception_uncaught" and e["type"] == "java.lang.OutOfMemoryError"
+                   for e in result["events"])
+        assert result["events"][-1]["status"] == "memory_limit"
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_two_interactive_scanner_questions(self, client: Any) -> None:
+        session = client.post("/api/session").json()
+        with client.websocket_connect(f"/api/session/{session['id']}/ws") as socket:
+            socket.send_json({"type": "run", "language": "java", "source":
+                'import java.util.Scanner;\npublic class Main {\n'
+                'public static void main(String[] args){\n'
+                'Scanner input=new Scanner(System.in);\n'
+                'String first=input.nextLine();\nString second=input.nextLine();\n'
+                'System.out.println(first+" "+second);\n}\n}\n'})
+            events: list[dict[str, Any]] = []
+            answers = iter(("Ada", "Grace"))
+            for _ in range(400):
+                message = socket.receive_json()
+                if message["type"] == "events":
+                    for event in message["events"]:
+                        events.append(event)
+                        if event["t"] == "stdin_request":
+                            socket.send_json({"type": "stdin", "text": next(answers)})
+                elif message["type"] in ("complete", "error"):
+                    assert message["type"] == "complete", message
+                    break
+            else:
+                pytest.fail("Java input run did not complete")
+        assert [e["text"] for e in events if e["t"] == "stdin_response"] == ["Ada", "Grace"]
+        assert [e["source"] for e in events if e["t"] == "stdin_response"] == ["interactive"] * 2
+        assert "".join(e["text"] for e in events if e["t"] == "stdout") == "Ada Grace\n"
+        assert events[-1]["status"] == "ok"
 
 
 @needs_node

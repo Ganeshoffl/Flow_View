@@ -44,6 +44,8 @@ packages = [
 # The JavaScript CLI and its parser/instrumentation dependencies are bundled into one offline asset.
 # Build it with `pnpm build:js` before building the wheel; installed users need Node, not pnpm.
 "adapters/javascript/dist/cli.mjs" = "flow_view_server/js/cli.mjs"
+# Java 11's single-file launcher compiles this JDI adapter from the installed wheel on demand.
+"adapters/java/FlowViewJdi.java" = "flow_view_server/java/FlowViewJdi.java"
 
 [tool.pytest.ini_options]
 testpaths = ["packages/trace-schema/python/tests", "adapters"]

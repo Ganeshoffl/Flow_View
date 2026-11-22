@@ -293,7 +293,9 @@ async def _pump(websocket: WebSocket, runner: Runner) -> None:
                 if runner.guards.get("job_object_reaping"):
                     active.append("Windows Job Object reaps child processes")
                 if runner.guards.get("job_process_memory"):
-                    active.append("Windows per-process committed-memory limit")
+                    active.append(
+                        f"Windows per-process committed-memory limit ({runner.job_memory_mb} MB)"
+                    )
                 header["guards_active"] = active
                 await websocket.send_json(
                     {"type": "session", "schema": event.get("schema"), "session": header}

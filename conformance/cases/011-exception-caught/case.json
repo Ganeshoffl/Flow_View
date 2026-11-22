@@ -30,6 +30,9 @@
     },
     "cpp": {
       "stdout": "null 42\n"
+    },
+    "java": {
+      "stdout": "null 42\n"
     }
   },
   "not_applicable": {

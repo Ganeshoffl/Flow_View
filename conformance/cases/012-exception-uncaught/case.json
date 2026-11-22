@@ -29,6 +29,11 @@
       "exceptions": {
         "uncaught": "std::runtime_error"
       }
+    },
+    "java": {
+      "exceptions": {
+        "uncaught": "java.lang.ArrayIndexOutOfBoundsException"
+      }
     }
   }
 }

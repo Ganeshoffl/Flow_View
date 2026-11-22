@@ -11,6 +11,7 @@ benefit; a toolchain does not appear or vanish mid-session.
 from __future__ import annotations
 
 import shutil
+import re
 import subprocess
 import sys
 from dataclasses import asdict, dataclass
@@ -145,6 +146,34 @@ def _cpp_support() -> LanguageSupport:
     return _native_support("cpp", "g++")
 
 
+def _java_support() -> LanguageSupport:
+    from .runner import java_adapter_source
+
+    java = shutil.which("java")
+    javac = shutil.which("javac")
+    script = java_adapter_source()
+    version = _tool_version([javac, "-version"]) if javac else None
+    runtime = _tool_version([java, "-version"]) if java else None
+    missing = []
+    if not java or not javac:
+        missing.append("JDK 11+ (java and javac)")
+    if script is None:
+        missing.append("the Java JDI adapter")
+    if missing:
+        return LanguageSupport(
+            language="java", available=False, version=version,
+            reason=f"Missing {', '.join(missing)}.",
+            remedy="Install JDK 11+ and a build containing the Java adapter, then restart flow_view.",
+            planned="phase 9" if script is None else None,
+        )
+    for observed in (version, runtime):
+        match = re.search(r"\b(\d+)(?:\.\d+)?", observed or "")
+        if not match or int(match.group(1)) < 11:
+            return LanguageSupport(language="java", available=False, version=version,
+                reason="Java tracing requires JDK 11 or newer.", remedy="Upgrade java and javac to JDK 11+.")
+    return LanguageSupport(language="java", available=True, version=version)
+
+
 @lru_cache(maxsize=1)
 def language_support() -> tuple[LanguageSupport, ...]:
     """Probe every language flow_view knows about."""
@@ -160,17 +189,7 @@ def language_support() -> tuple[LanguageSupport, ...]:
     support.append(_c_support())
     support.append(_cpp_support())
 
-    java = shutil.which("javac")
-    support.append(
-        LanguageSupport(
-            language="java",
-            available=False,
-            version=_tool_version([java, "-version"]) if java else None,
-            reason="Missing a JDK." if not java else "The Java adapter is not built yet.",
-            remedy="Install a JDK, for example `sudo apt install default-jdk`." if not java else None,
-            planned="phase 9",
-        )
-    )
+    support.append(_java_support())
 
     return tuple(support)
 

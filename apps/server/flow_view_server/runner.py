@@ -91,6 +91,19 @@ def c_adapter_cli() -> Path | None:
     return None
 
 
+_JAVA_SOURCE = Path(__file__).resolve().parents[3] / "adapters" / "java" / "FlowViewJdi.java"
+_BUNDLED_JAVA_SOURCE = Path(__file__).resolve().parent / "java" / "FlowViewJdi.java"
+
+
+def java_adapter_source() -> Path | None:
+    """JDI driver source in a checkout or the installed wheel."""
+    if _JAVA_SOURCE.is_file():
+        return _JAVA_SOURCE
+    if _BUNDLED_JAVA_SOURCE.is_file():
+        return _BUNDLED_JAVA_SOURCE
+    return None
+
+
 def _node_read_paths(workdir: str, root: Path) -> list[Path]:
     """Everything the JavaScript adapter must be able to read, and nothing else.
 
@@ -239,11 +252,31 @@ def _cpp_adapter(workdir: str, limits: RunLimits) -> Adapter:
     return _native_adapter("cpp", "main.cpp", "g++")
 
 
+def _java_adapter(workdir: str, limits: RunLimits) -> Adapter:
+    script = java_adapter_source()
+    if script is None:
+        raise FileNotFoundError("The Java JDI adapter is not installed alongside this server.")
+    java = shutil.which("java")
+    if java is None or not shutil.which("javac"):
+        raise FileNotFoundError("Java tracing requires JDK 11+ (java and javac on PATH).")
+    return Adapter(
+        language="java",
+        source_name="Main.java",
+        launcher=[java, "-Xmx256m", "--add-modules", "jdk.jdi", "--source", "11"],
+        script=script,
+        accepts=frozenset(
+            {"--session-id", "--max-steps", "--wall-ms", "--memory-mb", "--output-bytes"}
+        ),
+        address_space_rlimit=False,
+    )
+
+
 _ADAPTERS: dict[str, Callable[[str, RunLimits], Adapter]] = {
     "python": _python_adapter,
     "javascript": _javascript_adapter,
     "c": _c_adapter,
     "cpp": _cpp_adapter,
+    "java": _java_adapter,
 }
 
 
@@ -366,6 +399,7 @@ class Runner:
         self.request = request
         self._process: asyncio.subprocess.Process | None = None
         self._job: WindowsJob | None = None
+        self.job_memory_mb: int | None = None
         self._workdir: str | None = None
         self._guards = platform_guards()
         self._closed = False
@@ -429,7 +463,12 @@ class Runner:
             limit=8 * 1024 * 1024,
         )
         if os.name == "nt":
-            self._job = WindowsJob.attach(self._process.pid, limits.memory_mb)
+            # The Java debugger itself compiles source and needs more memory than a 64 MB
+            # target JVM. Keep the target's requested -Xmx ceiling; budget debugger overhead
+            # separately so a small user-code limit does not kill tracing before its header.
+            job_memory_mb = max(512, limits.memory_mb) if adapter.language == "java" else limits.memory_mb
+            self._job = WindowsJob.attach(self._process.pid, job_memory_mb)
+            self.job_memory_mb = job_memory_mb if self._job is not None else None
             self._guards["job_object_reaping"] = self._job is not None
             self._guards["job_process_memory"] = self._job is not None
 

@@ -27,6 +27,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+
       - run: pnpm install --frozen-lockfile
 
       # The model is the single source of truth. If generated artifacts are stale, the types no
@@ -52,7 +57,7 @@ jobs:
         run: |
           if ! PYTHONPATH=packages/trace-schema/python:adapters/python \
             python -m pytest packages/trace-schema/python/tests adapters/python/tests \
-                             adapters/native/tests apps/server/tests conformance/tests -q \
+                             adapters/native/tests adapters/java/tests apps/server/tests conformance/tests -q \
                              > "$RUNNER_TEMP/python-tests.log" 2>&1; then
             python -I -c 'import os,pathlib; text=(pathlib.Path(os.environ["RUNNER_TEMP"])/"python-tests.log").read_text(encoding="utf-8",errors="replace")[-5500:]; print("::error title=Python tests failed::"+text.replace("%","%25").replace("\r","%0D").replace("\n","%0A"))'
             exit 1

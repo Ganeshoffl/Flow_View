@@ -17,6 +17,8 @@ Authoritative sources: `README.md`, `.kiro/specs/flow-view/{requirements,design,
 
 - C++ milestone (2026-11-17, Windows): shared GDB/MI3 adapter compiled real C++ programs; 16/16 applicable C++ corpus cases and 64/64 total corpus cases pass. Vitest 1460/1460 (including C++ forward/inverse replay), native/server tests, installed-wheel WebSocket and live Edge checks pass. Edge displayed three linked class objects, a vector and interactive cin, then rewound with no page errors. `std::map` size is observed; entries remain explicitly unavailable. Linux CI and macOS are pending.
 
+- Java milestone (2026-11-22, Windows): JDK 11/JDI debugger compiles `Main.java` with `-g -proc:none`, observes user frames, locals/statics, arrays/objects, bounded ArrayList/HashMap entries, exceptions, Scanner/BufferedReader input, and resource-limit partial traces (Java target `-Xmx` follows the request; Windows grants the separate debugger process at least 512 MB of Job memory). Java covers all 16 applicable corpus cases (1 Python-specific case not applicable); full five-language corpus 80/80, Vitest 1700/1700, Python/JDI/server tests, wheel smoke and headless Edge BST/two-input replay pass. Linux CI and macOS remain unverified at this checkpoint; full Ruff still has inherited failures.
+
 ## Requirement-to-implementation matrix
 
 Statuses indicate verified behavior in this Windows environment, not promises in source comments. A row marked Partial may contain substantial working code.
@@ -32,20 +34,20 @@ Statuses indicate verified behavior in this Windows environment, not promises in
 | JavaScript adapter and shared schema | `adapters/javascript/src/`, bundled CLI, server runner | Complete | Windows corpus, wheel socket smoke and live Edge UI pass; async/imports and other OS unverified |
 | C actual debugger trace | `adapters/native/flow_view_native/`, GDB/MI3, server runner | Complete | 15/15 applicable cases, real Edge heap/timeline/input and wheel run pass on Windows; Linux/macOS, wider structures and limits remain open |
 | C++ actual debugger trace | shared `flow_view_native` GDB/MI3, server runner | Complete | Windows 16/16 applicable corpus, class/vector/heap/input Edge and wheel checks pass; Linux CI, macOS and map entry enumeration open |
-| Java actual JDI trace | capability placeholder | Missing | JDK/JDI integration and conformance |
+| Java actual JDI trace | `adapters/java/FlowViewJdi.java`, JDI/JDWP, server runner | Complete | Windows 16/16 applicable Java corpus, wheel, BST browser/input replay pass; Linux CI/macOS pending, bounded heap inspection |
 | Structure inference, confidence, override | `packages/structure-inference/` and UI | Partial | Browser confirmation, ambiguous graphs and cross-language runtime evidence |
 | Narration and metrics | `packages/narration/`, UI | Partial | Audit observable comparisons/swaps and test across adapters |
 | Source/stack/heap/timeline views | `apps/web/`, `packages/renderers/` | Partial | 18 browser fixture replay gates and live Python recursion pass; all-language visualization pending |
 | Playback/seek and history | `packages/trace-store/`, `apps/web/` | Partial | Cold large-trace seek, fold expansion, retention gates |
 | Loop folding at scale | Python/JS collapse, store | Partial | 100k cold seek and million-loop UI measurement; retain significant effects |
 | Offline Lite/PWA Python and JS | no worker engine or Lite build | Missing | Pyodide, JS worker, local assets, service worker, offline gate |
-| Full CLI/wheel | `flow-view` script, bundled web, JavaScript, C and C++ | Partial | Installed wheel JS/C/C++ socket smoke passes outside checkout; clean-venv and other-platform validation open |
+| Full CLI/wheel | `flow-view` script, bundled web and all five language adapters | Partial | Installed wheel JS/C/C++/Java socket smoke passes outside checkout; clean-venv and other-platform validation open |
 | Saved sessions/trace import/export | `apps/web/src/traceFiles.ts`, run-mode controls | Complete | 64 MB file ceiling; local browser save/reopen without a new run verified; no separate session list/autosave |
 | Accessibility and responsive UI | React UI | Partial | Browser keyboard/screen-reader/responsive verification |
 | CI, cross-platform lint and security | `.github/workflows/ci.yml`, guard reporting | Partial | Windows CI, pinned compatible dev dependencies, existing lint backlog, honest isolation limits |
 
-**Verified requirement progress:** 7 of 20 matrix rows independently pass their currently applicable automated and browser gates in this Windows environment (35%). The other 13 rows retain open gates; `Complete` does not waive other-platform checks. No project-wide completion claim is made.
+**Verified requirement progress:** 8 of 20 matrix rows independently pass their currently applicable automated and browser gates in this Windows environment (40%). The other 12 rows retain open gates; `Complete` does not waive other-platform checks. No project-wide completion claim is made.
 
 ## Known blockers and fidelity limits
 
-Full-profile arbitrary code execution is local-only and not a hostile-code sandbox; Windows now has a Job Object per run with a tested committed-memory ceiling and descendant termination; it is assigned after child creation, so a startup race remains and it is not a hostile-code sandbox. POSIX CPU/file/address-space limits remain unavailable there. Python's strong object registry delays finalizers. The UI bundle emits a >500 kB warning. CI runs Linux with Python 3.12 and Node 22, not this Windows environment. The repository's `ab` command is unavailable, but its fixture replay checks were reproduced with Playwright/Edge over all 18 current fixtures. C and C++ native tracing are verified locally; Java and offline Lite remain unperformed. Do not mark language implementations finished from this audit alone.
+Full-profile arbitrary code execution is local-only and not a hostile-code sandbox; Windows now has a Job Object per run with a tested committed-memory ceiling and descendant termination; it is assigned after child creation, so a startup race remains and it is not a hostile-code sandbox. POSIX CPU/file/address-space limits remain unavailable there. Python's strong object registry delays finalizers. The UI bundle emits a >500 kB warning. CI runs Linux with Python 3.12 and Node 22, not this Windows environment. The repository's `ab` command is unavailable, but its fixture replay checks were reproduced with Playwright/Edge over all 18 current fixtures. C, C++ and Java tracing are verified locally; offline Lite remains unperformed. Do not mark language implementations finished from this audit alone.
