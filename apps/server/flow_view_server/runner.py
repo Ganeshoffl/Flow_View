@@ -338,7 +338,7 @@ def platform_guards() -> dict[str, bool]:
     }
 
 
-def _preexec(limits: RunLimits, *, address_space: bool = True) -> Callable[[], None] | None:
+def _preexec(limits: RunLimits, *, address_space: bool = True, process_count: int = 64) -> Callable[[], None] | None:
     """Build the child-side setup that applies rlimits and detaches the process group.
 
     Returns ``None`` where the platform cannot support it, so the caller can report the ceilings as
@@ -358,7 +358,7 @@ def _preexec(limits: RunLimits, *, address_space: bool = True) -> Callable[[], N
         resource.setrlimit(resource.RLIMIT_CPU, (limits.cpu_seconds, limits.cpu_seconds + 1))
         size = limits.max_file_mb * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
-        resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
+        resource.setrlimit(resource.RLIMIT_NPROC, (process_count, process_count))
         try:
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         except (ValueError, OSError):
@@ -441,7 +441,12 @@ class Runner:
             elif value != "skip":
                 command.extend([flag, value])
 
-        preexec = _preexec(limits, address_space=adapter.address_space_rlimit)
+        # JDI starts two JVMs (debugger and target), each with runtime worker threads.
+        # Keep a finite per-user thread/process ceiling, with headroom above the native adapters.
+        preexec = _preexec(
+            limits, address_space=adapter.address_space_rlimit,
+            process_count=128 if adapter.language == "java" else 64,
+        )
         if preexec is None:
             for name in ("cpu_time", "address_space", "file_size", "process_group_reaping"):
                 self._guards[name] = False

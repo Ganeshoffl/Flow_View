@@ -311,9 +311,10 @@ async def _pump(websocket: WebSocket, runner: Runner) -> None:
         await flush()
 
         if not started:
-            # The adapter never produced a header, so it failed before tracing began. Its stderr is
-            # the only explanation available, and hiding it would leave the user with silence.
+            # An abrupt runtime exit can leave stderr empty. Still report the observed exit code.
             detail = (await runner.stderr_text()).strip()
+            if not detail:
+                detail = f"Adapter exited before its trace header (exit code {runner.exit_code})."
             await websocket.send_json(
                 {
                     "type": "error",
