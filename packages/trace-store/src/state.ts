@@ -212,7 +212,11 @@ export function snapshotState(state: TraceState): TraceState {
  */
 export function restoreState(target: TraceState, source: TraceState): void {
   const sink = target as unknown as Record<string, unknown>;
+  const previousVersion = target.version;
   for (const [key, value] of Object.entries(source as unknown as Record<string, unknown>)) {
+    // `version` is a notification clock, not trace state. Copying an old keyframe's value can
+    // make a seek finish at the same version it started with, so React never renders the jump.
+    if (key === "version") continue;
     const current = sink[key];
     if (value instanceof Map && current instanceof Map) {
       current.clear();
@@ -224,7 +228,7 @@ export function restoreState(target: TraceState, source: TraceState): void {
       sink[key] = structuredClone(value);
     }
   }
-  target.version++;
+  target.version = previousVersion + 1;
 }
 
 // ---------------------------------------------------------------------------

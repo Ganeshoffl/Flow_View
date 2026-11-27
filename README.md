@@ -50,7 +50,8 @@ structural invariants and source digest are checked before it is shown. Stepping
 trace never runs the program again, and recorded stdin answers replay without prompts. Session files
 stay on your machine; there is no account or upload service. The current browser import/export limit is
 64 MB per file; larger sessions display an explicit warning. Treat imported source as untrusted and
-never execute it unless you deliberately press **Run again**.
+never execute it unless you deliberately press **Run again**. A large file can pause the tab while
+its trace is validated and indexed (a 19 MB, 100k-step import took ~4.5 s in headless Edge on Windows).
 
 ## Development checks
 
@@ -100,7 +101,7 @@ code execution with a friendly interface.
 | JavaScript | local tracing, CRLF stdin and installed-wheel execution verified; requires Node 20+ |
 | C | GCC/GDB tracing, pointers, arrays, structs, stdin and reversible playback verified on Windows; other OS pending |
 | C++ | G++/GDB classes, constructors/destructors, pointers/references, vector/map visibility, exceptions, cin and replay verified on Windows; other OS pending |
-| Java | JDK/JDI frames, arrays, objects, collections, exceptions, Scanner input, BST playback and wheel execution verified on Windows; Linux pending |
+| Java | JDK/JDI frames, arrays, objects, collections, exceptions, Scanner input, BST playback and wheel execution verified on Windows; Linux CI passed, macOS pending |
 | Lite profile (no install, in-browser) | not yet — needs Pyodide and JavaScript workers |
 
 The table below is the plan, not the present.

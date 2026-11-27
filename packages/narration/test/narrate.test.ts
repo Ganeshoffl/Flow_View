@@ -21,6 +21,7 @@ import { formatValue } from "@flow-view/renderers";
 import { TraceStore, type TraceState } from "@flow-view/trace-store";
 
 import { narrateCurrent, narrateHistory } from "../src/index.js";
+import { groupSteps, recentGroups } from "../src/steps.js";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 
@@ -241,6 +242,17 @@ describe("determinism", () => {
 });
 
 describe("the transcript", () => {
+  it("matches full grouping at every kind of event boundary", () => {
+    const store = load("bubble-sort");
+    for (const cursor of [0, 1, 2, 5, 10, Math.floor(store.eventCount / 2), store.eventCount]) {
+      store.seekEvent(cursor);
+      for (const limit of [1, 10, 60]) {
+        const expected = groupSteps(store.allEvents().slice(0, cursor)).slice(-limit);
+        expect(recentGroups(store, limit)).toEqual(expected);
+      }
+    }
+  });
+
   it("is bounded so a long run cannot be rendered forever", () => {
     const store = load("bubble-sort");
     store.fastForward();

@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import type { Trace } from "@flow-view/trace-schema";
+import type { Trace, TraceEvent } from "@flow-view/trace-schema";
 import { isRef } from "@flow-view/trace-schema";
 
 import { TraceStore } from "../src/store.js";
@@ -81,6 +81,39 @@ describe("one position per step", () => {
     expect(forwards).toBeGreaterThan(5);
     expect(store.isAtStart).toBe(true);
     expect(backwards).toBe(forwards);
+  });
+});
+
+describe("indexed source-line history", () => {
+  const scan = (events: readonly TraceEvent[], cursor: number) => {
+    const expected = new Map<number, { visits: number; branch?: { expr: string; outcome: "taken" | "not_taken" } }>();
+    for (const event of events.slice(0, cursor)) {
+      if (!event.line) continue;
+      const previous = expected.get(event.line);
+      const visits = (previous?.visits ?? 0) + (event.t === "step_line" ? 1 : 0);
+      const branch = event.t === "branch" ? { expr: event.expr, outcome: event.outcome } : previous?.branch;
+      expected.set(event.line, branch ? { visits, branch } : { visits });
+    }
+    return expected;
+  };
+
+  it("matches sequential scanning after streaming, backward seeks, clear and reload", () => {
+    const trace = JSON.parse(readFileSync(join(FIXTURES, "bubble-sort.json"), "utf8")) as Trace;
+    const store = new TraceStore();
+    const midpoint = Math.floor(trace.events.length / 2);
+    store.append(trace.events.slice(0, midpoint));
+    expect(store.lineHistoryAt(midpoint)).toEqual(scan(trace.events, midpoint));
+    store.append(trace.events.slice(midpoint));
+    for (const cursor of [0, 1, 5, midpoint, trace.events.length, midpoint, 5, 0]) {
+      store.seekEvent(cursor);
+      expect(store.lineHistoryAt()).toEqual(scan(trace.events, cursor));
+    }
+    store.clear();
+    expect(store.lineHistoryAt()).toEqual(new Map());
+    const replacement = JSON.parse(readFileSync(join(FIXTURES, "recursion.json"), "utf8")) as Trace;
+    store.load(replacement);
+    store.fastForward();
+    expect(store.lineHistoryAt()).toEqual(scan(replacement.events, replacement.events.length));
   });
 });
 

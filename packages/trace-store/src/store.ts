@@ -47,6 +47,11 @@ const KEYFRAME_INTERVAL = 2000;
  * the heaps the adapter's own caps allow, and enough that no point in a trace is far from one.
  */
 const MAX_KEYFRAMES = 32;
+/** Small inverse windows make ordinary back-stepping across prepared keyframes O(1). */
+const KEYFRAME_INVERSE_WINDOW = 32;
+
+/** Only complete large imports pay the one-time keyframe preparation cost on load. */
+const COLD_PREPARE_THRESHOLD = 64_000;
 
 /**
  * What restoring a keyframe costs, expressed in events so the routes can be compared.
@@ -72,16 +77,28 @@ export interface TraceStoreOptions {
   readonly checkSchema?: boolean;
 }
 
+export interface LineHistory {
+  readonly visits: number;
+  readonly branch?: { expr: string; outcome: "taken" | "not_taken" };
+}
+
 export class TraceStore {
   readonly state: TraceState = createState();
 
   private readonly events: TraceEvent[] = [];
-  /** Undo records for the applied prefix; index i undoes events[i]. */
+  /** Sparse undo records for traversed spans; large imports discard preparation inverses. */
   private readonly undo: UndoRecord[] = [];
+  /** Bounded inverse windows immediately preceding each prepared keyframe. */
+  private readonly keyframeInverses = new Map<number, UndoRecord>();
   /** Number of events applied. The playhead sits immediately after events[cursor - 1]. */
   private cursor = 0;
   /** Event index of each step ordinal, so a seek by step is a lookup rather than a scan. */
   private readonly stepStarts: number[] = [];
+  /** Source-line history indexed once at ingest, not rescanned at every render. */
+  private readonly firstLineEvent = new Map<number, number>();
+  private readonly lineSteps = new Map<number, number[]>();
+  private readonly lineBranchPositions = new Map<number, number[]>();
+  private readonly lineBranches = new Map<number, NonNullable<LineHistory["branch"]>[]>();
   private session: Session | undefined;
   private readonly listeners = new Set<() => void>();
   private readonly checkSchema: boolean;
@@ -91,12 +108,9 @@ export class TraceStore {
   /**
    * Detached copies of the state at intervals, so a seek does not have to replay from the beginning.
    *
-   * Captured as the playhead moves *forward* and never otherwise. That is what makes them safe: the
-   * undo journal behind a keyframe was necessarily built on the way past it, so restoring one and then
-   * stepping backwards still has every inverse it needs.
-   *
-   * It is also enough in practice. A live run streams with the playhead following the edge, so by the
-   * time there is a long trace to scrub, the whole of it has been walked once.
+   * Live playback builds undo records on the way past each keyframe. Large saved imports instead
+   * prepare bounded keyframes without retaining every inverse; crossing an unvisited keyframe
+   * backwards reconstructs only the span from the preceding keyframe.
    *
    * Kept in ascending cursor order.
    */
@@ -126,7 +140,41 @@ export class TraceStore {
     if (this.checkSchema) assertSupportedSchema(trace.schema);
     this.clear();
     this.session = trace.session;
-    this.append(trace.events);
+    this.ingest(trace.events, false);
+    if (this.complete && trace.events.length >= COLD_PREPARE_THRESHOLD) {
+      // Build bounded keyframes without keeping a second full-sized undo journal.
+      // Retain only short inverse windows for smooth backward stepping at their boundaries.
+      const recent: ({ index: number; undo: UndoRecord } | undefined)[] =
+        new Array(KEYFRAME_INVERSE_WINDOW);
+      while (this.cursor < this.events.length) {
+        const index = this.cursor;
+        recent[index % KEYFRAME_INVERSE_WINDOW] = {
+          index,
+          undo: applyEvent(this.state, this.events[index]!),
+        };
+        this.cursor++;
+        this.maybeCapture();
+        if (this.keyframes[this.keyframes.length - 1]?.cursor === this.cursor) {
+          for (const entry of recent) {
+            if (entry && entry.index >= this.cursor - KEYFRAME_INVERSE_WINDOW) {
+              this.keyframeInverses.set(entry.index, entry.undo);
+            }
+          }
+        }
+      }
+      const retained = new Set<number>();
+      for (const frame of this.keyframes) {
+        for (let index = Math.max(0, frame.cursor - KEYFRAME_INVERSE_WINDOW); index < frame.cursor; index++) {
+          retained.add(index);
+        }
+      }
+      for (const index of this.keyframeInverses.keys()) {
+        if (!retained.has(index)) this.keyframeInverses.delete(index);
+      }
+      resetState(this.state);
+      this.cursor = 0;
+    }
+    this.notify();
   }
 
   /**
@@ -137,21 +185,45 @@ export class TraceStore {
    * explicit action.
    */
   append(events: readonly TraceEvent[]): void {
+    this.ingest(events, true);
+  }
+
+  private ingest(events: readonly TraceEvent[], announce: boolean): void {
     for (const event of events) {
       const index = this.events.length;
       this.events.push(event);
+      if (event.line !== undefined && event.line > 0) {
+        if (!this.firstLineEvent.has(event.line)) this.firstLineEvent.set(event.line, index);
+        if (event.t === "step_line") {
+          const visits = this.lineSteps.get(event.line) ?? [];
+          visits.push(index);
+          this.lineSteps.set(event.line, visits);
+        } else if (event.t === "branch") {
+          const positions = this.lineBranchPositions.get(event.line) ?? [];
+          const branches = this.lineBranches.get(event.line) ?? [];
+          positions.push(index);
+          branches.push({ expr: event.expr, outcome: event.outcome });
+          this.lineBranchPositions.set(event.line, positions);
+          this.lineBranches.set(event.line, branches);
+        }
+      }
       if (event.step !== undefined) {
         while (this.stepStarts.length <= event.step) this.stepStarts.push(index);
       }
       if (event.t === "run_end") this.complete = true;
     }
-    this.notify();
+    if (announce) this.notify();
   }
 
   clear(): void {
     this.events.length = 0;
     this.undo.length = 0;
+    this.keyframeInverses.clear();
     this.stepStarts.length = 0;
+    this.firstLineEvent.clear();
+    this.lineSteps.clear();
+    this.lineBranchPositions.clear();
+    this.lineBranches.clear();
     this.cursor = 0;
     this.complete = false;
     this.session = undefined;
@@ -201,6 +273,31 @@ export class TraceStore {
   /** All events, for views that scan history such as the timeline and output panes. */
   allEvents(): readonly TraceEvent[] {
     return this.events;
+  }
+
+  /** Executed line counts and latest branch as of one event boundary; independent of trace length. */
+  lineHistoryAt(position = this.cursor): Map<number, LineHistory> {
+    const target = Math.max(0, Math.min(position, this.events.length));
+    const lines = new Map<number, LineHistory>();
+    for (const [line, first] of this.firstLineEvent) {
+      if (first >= target) continue;
+      const visits = this.countBefore(this.lineSteps.get(line) ?? [], target);
+      const branchAt = this.countBefore(this.lineBranchPositions.get(line) ?? [], target);
+      const branch = branchAt > 0 ? this.lineBranches.get(line)?.[branchAt - 1] : undefined;
+      lines.set(line, branch ? { visits, branch } : { visits });
+    }
+    return lines;
+  }
+
+  private countBefore(indexes: readonly number[], target: number): number {
+    let low = 0;
+    let high = indexes.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (indexes[mid]! < target) low = mid + 1;
+      else high = mid;
+    }
+    return low;
   }
 
   /** The event the playhead is sitting on, i.e. the most recently applied. */
@@ -262,8 +359,27 @@ export class TraceStore {
     if (this.cursor === 0) return false;
     const index = this.cursor - 1;
     const event = this.events[index];
-    const undo = this.undo[index];
-    if (!event || !undo) return false;
+    if (!event) return false;
+    const undo = this.undo[index] ?? this.keyframeInverses.get(index);
+    if (!undo) {
+      // Prepared saved traces keep snapshots, not a second full-sized undo journal.
+      // Rebuild the missing inverse by replaying only from the preceding keyframe.
+      const checkpoint = this.keyframeAtOrBefore(index);
+      if (checkpoint) {
+        restoreState(this.state, checkpoint.state);
+        this.cursor = checkpoint.cursor;
+      } else {
+        resetState(this.state);
+        this.cursor = 0;
+      }
+      while (this.cursor < index) {
+        const next = this.events[this.cursor];
+        if (!next) return false;
+        this.undo[this.cursor] = applyEvent(this.state, next);
+        this.cursor++;
+      }
+      return this.cursor === index;
+    }
     revertEvent(this.state, event, undo);
     this.cursor = index;
     return true;

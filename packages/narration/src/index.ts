@@ -11,7 +11,7 @@ import type { Language, Value } from "@flow-view/trace-schema";
 import type { TraceState, TraceStore } from "@flow-view/trace-store";
 
 import { type Sentence, narrateStep } from "./templates.js";
-import { type StepGroup, currentGroup, groupSteps } from "./steps.js";
+import { type StepGroup, currentGroup, recentGroups } from "./steps.js";
 
 export * from "./steps.js";
 export * from "./templates.js";
@@ -47,9 +47,7 @@ export function narrateHistory(
   options: NarrateOptions & { limit?: number },
 ): NarratedStep[] {
   const limit = options.limit ?? 60;
-  const events = store.allEvents().slice(0, store.position);
-  const groups = groupSteps(events);
-  const recent = groups.slice(Math.max(0, groups.length - limit));
+  const recent = recentGroups(store, limit);
 
   // State is the one at the playhead rather than at each step. Replaying to recompute per-step state
   // would be correct and far too slow to do while stepping; the difference only shows in how an object

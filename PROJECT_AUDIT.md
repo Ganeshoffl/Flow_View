@@ -19,6 +19,10 @@ Authoritative sources: `README.md`, `.kiro/specs/flow-view/{requirements,design,
 
 - Java milestone (2026-11-22, Windows): JDK 11/JDI debugger compiles `Main.java` with `-g -proc:none`, observes user frames, locals/statics, arrays/objects, bounded ArrayList/HashMap entries, exceptions, Scanner/BufferedReader input, and resource-limit partial traces (Java target `-Xmx` follows the request; Windows grants the separate debugger process at least 512 MB of Job memory). Java covers all 16 applicable corpus cases (1 Python-specific case not applicable); full five-language corpus 80/80, Vitest 1700/1700, Python/JDI/server tests, wheel smoke and headless Edge BST/two-input replay pass. Linux CI and macOS remain unverified at this checkpoint; full Ruff still has inherited failures.
 
+- Java Linux CI (2026-11-22): `eaaa163` passed GitHub Actions run `45045874596` after a bounded POSIX JVM thread/process allowance; the remote hash matched. Five language gates are complete on Windows and Linux CI, not macOS or the full cross-cutting roadmap.
+
+- Cold saved-trace seek (2026-11-24, Windows 11 / Node 24): 100k-step 1/4-write traces sought in 24.4/6.1 ms p95 across three fresh imports each in the full Vitest run; preparation cost 230.9/431.3 ms p95, separately measured. At most 32 keyframes and 32 inverse records per keyframe are retained; heap/variables/frames and rewind match exact replay, source-line visits/branches are indexed once and narration groups are bounded, full TS suite 1705/1705. In Edge, a 19.3 MB imported trace took ~4.5 s to validate/load; first UI jump was 61 ms and five subsequent DOM commits were 18.9 ms p95. Thus the store's <50 ms cold seek is verified, but first-click browser latency and large-file import responsiveness remain open; no all-platform claim.
+
 ## Requirement-to-implementation matrix
 
 Statuses indicate verified behavior in this Windows environment, not promises in source comments. A row marked Partial may contain substantial working code.
@@ -26,7 +30,7 @@ Statuses indicate verified behavior in this Windows environment, not promises in
 | Requirement | Existing implementation | Verified status | Remaining work |
 |---|---|---|---|
 | Universal trace schema and validation | `packages/trace-schema/`, generator and Python tests | Complete | Check generated artifacts on other OS in CI |
-| Reversible TraceStore and fixtures | `packages/trace-store/`, `conformance/test/replay.test.ts` | Partial | Full TS suite now passes; cold snapshot seek open |
+| Reversible TraceStore and fixtures | `packages/trace-store/`, `conformance/test/replay.test.ts` | Partial | 100k cold keyframe seek and inverse replay pass locally; UI first-click and other-platform performance open |
 | Python line/call/branch/exception trace | `adapters/python/flow_view_tracer/`, `conformance/` | Complete | 18 browser fixture traces and one live recursive run verified; other platforms untested |
 | Python heap identity and mutations | tracer `walk.py`, registry, Python tests | Partial | Retention/finalizer tradeoff; adversarial wide/cyclic heap gate |
 | Python bounds and process cleanup | `adapters/python/.../guards.py`, server `runner.py`, `windows_job.py` | Partial | Windows memory ceiling and descendant termination tested; bounded-memory failure preserves valid partial trace; assignment race and no POSIX CPU/file rlimits |
@@ -34,12 +38,12 @@ Statuses indicate verified behavior in this Windows environment, not promises in
 | JavaScript adapter and shared schema | `adapters/javascript/src/`, bundled CLI, server runner | Complete | Windows corpus, wheel socket smoke and live Edge UI pass; async/imports and other OS unverified |
 | C actual debugger trace | `adapters/native/flow_view_native/`, GDB/MI3, server runner | Complete | 15/15 applicable cases, real Edge heap/timeline/input and wheel run pass on Windows; Linux/macOS, wider structures and limits remain open |
 | C++ actual debugger trace | shared `flow_view_native` GDB/MI3, server runner | Complete | Windows 16/16 applicable corpus, class/vector/heap/input Edge and wheel checks pass; Linux CI, macOS and map entry enumeration open |
-| Java actual JDI trace | `adapters/java/FlowViewJdi.java`, JDI/JDWP, server runner | Complete | Windows 16/16 applicable Java corpus, wheel, BST browser/input replay pass; Linux CI/macOS pending, bounded heap inspection |
+| Java actual JDI trace | `adapters/java/FlowViewJdi.java`, JDI/JDWP, server runner | Complete | Windows 16/16 applicable Java corpus, wheel, BST browser/input replay and Linux CI pass; macOS and bounded heap-inspection limits remain open |
 | Structure inference, confidence, override | `packages/structure-inference/` and UI | Partial | Browser confirmation, ambiguous graphs and cross-language runtime evidence |
 | Narration and metrics | `packages/narration/`, UI | Partial | Audit observable comparisons/swaps and test across adapters |
 | Source/stack/heap/timeline views | `apps/web/`, `packages/renderers/` | Partial | 18 browser fixture replay gates and live Python recursion pass; all-language visualization pending |
-| Playback/seek and history | `packages/trace-store/`, `apps/web/` | Partial | Cold large-trace seek, fold expansion, retention gates |
-| Loop folding at scale | Python/JS collapse, store | Partial | 100k cold seek and million-loop UI measurement; retain significant effects |
+| Playback/seek and history | `packages/trace-store/`, `apps/web/` | Partial | 100k cold store seek <50 ms passes; browser first jump 61 ms, fold expansion and import responsiveness open |
+| Loop folding at scale | Python/JS collapse, store | Partial | Cold 100k seek now measured; fold expansion and million-loop UI gate remain open |
 | Offline Lite/PWA Python and JS | no worker engine or Lite build | Missing | Pyodide, JS worker, local assets, service worker, offline gate |
 | Full CLI/wheel | `flow-view` script, bundled web and all five language adapters | Partial | Installed wheel JS/C/C++/Java socket smoke passes outside checkout; clean-venv and other-platform validation open |
 | Saved sessions/trace import/export | `apps/web/src/traceFiles.ts`, run-mode controls | Complete | 64 MB file ceiling; local browser save/reopen without a new run verified; no separate session list/autosave |

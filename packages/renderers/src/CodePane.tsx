@@ -12,7 +12,7 @@
 
 import { useEffect, useMemo, useRef } from "react";
 
-import type { Language, TraceEvent } from "@flow-view/trace-schema";
+import type { Language } from "@flow-view/trace-schema";
 import type { TraceStore } from "@flow-view/trace-store";
 import { currentLocation } from "@flow-view/trace-store";
 
@@ -27,32 +27,15 @@ export interface CodePaneProps {
   readonly onSelectLine?: (line: number) => void;
 }
 
-interface LineInfo {
-  readonly visits: number;
-  readonly branch?: { expr: string; outcome: "taken" | "not_taken" };
-}
-
 export function CodePane({ store, source, language, onSelectLine }: CodePaneProps) {
   const version = useTraceVersion(store);
   const location = currentLocation(store.state);
   const activeLine = location?.line;
   const activeRef = useRef<HTMLDivElement | null>(null);
 
-  // Per-line history up to the playhead. Recomputed when the playhead moves, which is the only
-  // time it can change.
-  const lines = useMemo(() => {
-    const info = new Map<number, LineInfo>();
-    for (let i = 0; i < store.position; i++) {
-      const event = store.eventAt(i);
-      if (!event?.line) continue;
-      const existing = info.get(event.line) ?? { visits: 0 };
-      const visits = event.t === "step_line" ? existing.visits + 1 : existing.visits;
-      const branch = branchOf(event) ?? existing.branch;
-      info.set(event.line, branch ? { visits, branch } : { visits });
-    }
-    return info;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store, version]);
+  // Source-line history is indexed during trace ingestion, so rendering any playhead
+  // touches only the lines in the source rather than every prior event.
+  const lines = useMemo(() => store.lineHistoryAt(), [store, version]);
 
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: "nearest" });
@@ -124,9 +107,4 @@ export function CodePane({ store, source, language, onSelectLine }: CodePaneProp
       </div>
     </div>
   );
-}
-
-function branchOf(event: TraceEvent): LineInfo["branch"] {
-  if (event.t !== "branch") return undefined;
-  return { expr: event.expr, outcome: event.outcome };
 }

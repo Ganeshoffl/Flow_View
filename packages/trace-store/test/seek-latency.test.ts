@@ -30,7 +30,7 @@ const RETAINED_STEPS = 100_000;
  * the heap model rather than the cost of walking the journal, and walking the journal is what a seek
  * does.
  */
-function longTrace(steps: number): Trace {
+function longTrace(steps: number, writesPerStep = 1): Trace {
   const events: TraceEvent[] = [];
   let seq = 0;
   let step = 0;
@@ -53,16 +53,18 @@ function longTrace(steps: number): Trace {
   let total = 0;
   for (let i = 0; i < steps; i++) {
     push({ t: "step_line", frame: 0, line: 2, path: "main.py", step: step++ });
-    const previous = total;
-    total += i;
-    push({
-      t: "var_set",
-      frame: 0,
-      name: "total",
-      value: { prim: total },
-      prev: { prim: previous },
-      scope: "local",
-    });
+    for (let write = 0; write < writesPerStep; write++) {
+      const previous = total;
+      total += i + write;
+      push({
+        t: "var_set",
+        frame: 0,
+        name: "total",
+        value: { prim: total },
+        prev: { prim: previous },
+        scope: "local",
+      });
+    }
   }
   push({ t: "frame_pop", frame: 0, reason: "return", line: 2, step: step++ });
   push({ t: "run_end", status: "ok", exit_code: 0, steps: step, duration_ms: 1 });
@@ -82,6 +84,25 @@ function longTrace(steps: number): Trace {
     },
     events,
   } as Trace;
+}
+
+function heapTrace(steps: number): Trace {
+  const original = longTrace(steps);
+  const events: TraceEvent[] = [];
+  let initialized = false;
+  for (const event of original.events) {
+    events.push({ ...event, seq: events.length } as TraceEvent);
+    if (event.t === "frame_push") {
+      events.push({ seq: events.length, t: "obj_new", obj: 1, kind: "list",
+        type_name: "List", length: 1 } as TraceEvent);
+    }
+    if (event.t === "var_set") {
+      events.push({ seq: events.length, t: "obj_set", obj: 1, key: "0",
+        value: event.value, op: "set", ...(initialized ? { prev: event.prev } : {}) } as TraceEvent);
+      initialized = true;
+    }
+  }
+  return { ...original, events };
 }
 
 /** Best of several attempts, for the reasons given in renderers/test/performance.test.ts. */
@@ -144,44 +165,124 @@ describe(`a trace of ${RETAINED_STEPS.toLocaleString()} steps`, () => {
 });
 
 /**
- * The long jump: met once the trace has been played through, which is the normal path.
- *
- * Seeking used to be sequential replay, so reaching the far end of a 100,000-step trace meant applying
- * every event in between — 43ms with one assignment per step and 111ms with four, against a 50ms budget.
- *
- * Keyframes fix it for any trace that has been walked forward once, and a live run always has been,
- * because the playhead follows the streaming edge. Measured:
- *
- *              cold      warm
- *   light     42.7ms     0.9ms
- *   heavy    163.2ms     0.6ms
- *
- * Cold means a saved trace loaded and jumped to the far end without ever being played. That case still
- * misses on a dense trace, and keyframes cannot help it: they are only captured moving forward, because
- * the undo journal behind one has to have been built on the way past it. Closing it needs the `snapshot`
- * events the schema defines and the adapter does not yet emit — the rest of task 4.5.
+ * A saved trace can be jumped into before any user playback. `load` prepares bounded keyframes
+ * and inverse records in one pass, trading one-time import work for an immediate cold seek.
+ * Measure each jump on a fresh store, not by rewinding and reusing warmed keyframes.
  */
 describe("a full-length jump", () => {
-  const COLD_CEILING_MS = 250;
+  const COLD_CEILING_MS = 50;
 
-  it("costs no more than it did when nothing has been played yet", () => {
-    const local = new TraceStore();
-    local.load(longTrace(RETAINED_STEPS));
-    const last = RETAINED_STEPS - 1;
-
-    let best = Infinity;
-    for (let trial = 0; trial <= 3; trial++) {
-      local.seekStep(0);
-      const started = performance.now();
-      local.seekStep(last);
-      const elapsed = performance.now() - started;
-      if (trial > 0) best = Math.min(best, elapsed);
+  it("seeks into fresh light and dense 100k-step imports inside the budget", () => {
+    for (const writes of [1, 4]) {
+      const imported = longTrace(RETAINED_STEPS, writes);
+      const samples: number[] = [];
+      const preparation: number[] = [];
+      const heapDeltaMb: number[] = [];
+      const rssMb: number[] = [];
+      for (let trial = 0; trial < 3; trial++) {
+        const local = new TraceStore();
+        const notifications: number[] = [];
+        local.subscribe(() => notifications.push(local.position));
+        const heapBefore = process.memoryUsage().heapUsed;
+        const loadStarted = performance.now();
+        local.load(imported);
+        const loadElapsed = performance.now() - loadStarted;
+        expect(notifications).toEqual([0, 0]); // clear, then prepared import; no intermediate playback
+        preparation.push(loadElapsed);
+        heapDeltaMb.push((process.memoryUsage().heapUsed - heapBefore) / 2 ** 20);
+        rssMb.push(process.memoryUsage().rss / 2 ** 20);
+        const held = (local as unknown as { keyframes: unknown[] }).keyframes.length;
+        expect(held).toBeGreaterThan(0);
+        expect(held).toBeLessThanOrEqual(32);
+        expect((local as unknown as { keyframeInverses: Map<number, unknown> }).keyframeInverses.size)
+          .toBeLessThanOrEqual(32 * 32);
+        expect((local as unknown as { undo: unknown[] }).undo).toHaveLength(0);
+        expect(local.position).toBe(0);
+        const beforeVersion = local.state.version;
+        const started = performance.now();
+        local.seekStep(RETAINED_STEPS - 1);
+        samples.push(performance.now() - started);
+        expect(local.state.version).toBeGreaterThan(beforeVersion);
+        const atEndVersion = local.state.version;
+        local.rewind();
+        expect(local.state.version).toBeGreaterThan(atEndVersion);
+        expect(local.isAtStart).toBe(true);
+        local.clear(); // release the prepared journal before the next independent import
+      }
+      const p95 = [...samples].sort((a, b) => a - b)[Math.ceil(samples.length * 0.95) - 1]!;
+      const prepP95 = [...preparation].sort((a, b) => a - b)[Math.ceil(preparation.length * 0.95) - 1]!;
+      console.info(`cold ${writes} writes/step: seek p95 ${p95.toFixed(1)}ms, ` +
+        `load p95 ${prepP95.toFixed(1)}ms, heapUsed deltas (GC-sensitive) ` +
+        `${heapDeltaMb.map((mb) => mb.toFixed(1)).join("/")}MB, ` +
+        `worker RSS ${rssMb.map((mb) => mb.toFixed(0)).join("/")}MB`);
+      expect(prepP95, `${writes} assignments/step: ${preparation.map((ms) => ms.toFixed(1)).join(", ")}ms to import`)
+        .toBeLessThan(500);
+      expect(p95, `${writes} assignments/step: ${samples.map((ms) => ms.toFixed(1)).join(", ")}ms`)
+        .toBeLessThan(COLD_CEILING_MS);
     }
+  });
 
-    expect(
-      best,
-      `${best.toFixed(1)}ms cold; the remaining gap needs adapter-emitted snapshots`,
-    ).toBeLessThan(COLD_CEILING_MS);
+  it("does not prepare incomplete traces still receiving events", () => {
+    const complete = longTrace(40_000);
+    const partial = { ...complete, events: complete.events.slice(0, -1) };
+    const local = new TraceStore();
+    local.load(partial);
+    expect(local.isComplete).toBe(false);
+    expect((local as unknown as { keyframes: unknown[] }).keyframes).toHaveLength(0);
+    expect(local.position).toBe(0);
+  });
+
+  it("preserves dense state and inverses across cold keyframe boundaries", () => {
+    const local = new TraceStore();
+    local.load(longTrace(RETAINED_STEPS, 4));
+    for (const step of [40_001, 99_999, 80_000, 40_000, 1]) {
+      local.seekStep(step);
+      const expected = 4 * step * (step - 1) / 2 + 6 * step;
+      expect(local.state.frames.get(0)?.bindings.get("total")).toEqual({ prim: expected });
+    }
+    const keyframes = (local as unknown as { keyframes: { cursor: number }[] }).keyframes;
+    const inverseMs: number[] = [];
+    const fallbackMs: number[] = [];
+    for (const { cursor } of keyframes.slice(-6, -1)) {
+      local.seekEvent(cursor);
+      const atCheckpoint = structuredClone(local.state);
+      for (let distance = 1; distance <= 33; distance++) {
+        const started = performance.now();
+        expect(local.retreatOne()).toBe(true);
+        const elapsed = performance.now() - started;
+        inverseMs.push(elapsed);
+        if (distance === 33) fallbackMs.push(elapsed); // beyond the bounded inverse window
+      }
+      expect(local.position).toBe(cursor - 33);
+      for (let distance = 1; distance <= 33; distance++) expect(local.advanceOne()).toBe(true);
+      expect(compareStates(local.state, atCheckpoint)).toEqual([]);
+    }
+    const inverseP95 = [...inverseMs].sort((a, b) => a - b)[Math.ceil(inverseMs.length * 0.95) - 1]!;
+    console.info(`cold backward p95 ${inverseP95.toFixed(1)}ms across 165 steps; ` +
+      `first unretained inverse ${fallbackMs.map((ms) => ms.toFixed(1)).join("/")}ms`);
+    expect(inverseP95).toBeLessThan(50);
+    local.rewind();
+    expect(local.isAtStart).toBe(true);
+    expect(local.state.frames.size).toBe(0);
+    expect(local.state.step).toBe(-1);
+  });
+
+  it("restores heap mutations exactly after crossing prepared keyframes", () => {
+    const local = new TraceStore();
+    local.load(heapTrace(40_000));
+    const keyframes = (local as unknown as { keyframes: { cursor: number }[] }).keyframes;
+    for (const { cursor } of keyframes.slice(-6, -1)) {
+      local.seekEvent(cursor);
+      const before = structuredClone(local.state);
+      for (let i = 0; i < 33; i++) expect(local.retreatOne()).toBe(true);
+      for (let i = 0; i < 33; i++) expect(local.advanceOne()).toBe(true);
+      expect(compareStates(local.state, before)).toEqual([]);
+    }
+    local.seekStep(20_000);
+    const expected = 20_000 * 19_999 / 2;
+    expect(local.state.objects.get(1)?.slots.get("0")).toEqual({ prim: expected });
+    local.rewind();
+    expect(local.state.objects.size).toBe(0);
   });
 
   it("lands in exactly the state sequential stepping would", () => {
@@ -233,8 +334,8 @@ describe("seeking by keyframe lands exactly where replaying would", () => {
   });
 
   it("can still step backwards one at a time after restoring a keyframe", () => {
-    // The reason keyframes are only captured moving forwards: the undo journal behind one was built on
-    // the way past it. If that were not true, this would drift.
+    // Every keyframe, whether prepared on load or built during live playback, has inverse
+    // records for the events before it. Otherwise this would drift.
     const store = warmed();
     store.seekStep(4000);
     for (let i = 0; i < 300; i++) store.prev();

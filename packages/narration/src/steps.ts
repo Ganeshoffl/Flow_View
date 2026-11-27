@@ -50,6 +50,26 @@ export function groupSteps(events: readonly TraceEvent[]): StepGroup[] {
   return groups;
 }
 
+/** Read only the last few groups before the playhead; do not regroup an entire long trace on every seek. */
+export function recentGroups(store: TraceStore, limit: number): StepGroup[] {
+  const events = store.allEvents();
+  const groups: StepGroup[] = [];
+  let end = store.position;
+  while (end > 0 && groups.length < limit) {
+    let start = end - 1;
+    while (start > 0 && !isSteppable(events[start]!)) start--;
+    const event = events[start]!;
+    groups.push({
+      step: event.step ?? -1,
+      anchor: isSteppable(event) ? event : undefined,
+      events: events.slice(start, end),
+      index: start,
+    });
+    end = start;
+  }
+  return groups.reverse();
+}
+
 /**
  * What has just happened, as of the playhead.
  *
