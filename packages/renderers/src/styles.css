@@ -80,7 +80,8 @@ button.is-primary {
 
 button:focus-visible,
 select:focus-visible,
-input:focus-visible {
+input:focus-visible,
+textarea:focus-visible {
   outline: 2px solid var(--fv-accent);
   outline-offset: 1px;
 }
@@ -113,6 +114,7 @@ select {
  * So: the shell clips, and `.fv-main` below owns the scrolling instead. Controls stay put; the panes
  * give way. `dvh` keeps that true while mobile browser chrome slides in and out.
  */
+/* Examples has a picker; Run has a run bar and a separate session-file toolbar. */
 .fv-app {
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr);
@@ -121,6 +123,10 @@ select {
   overflow: hidden;
   gap: 10px;
   padding: 10px;
+}
+
+.fv-app.is-run {
+  grid-template-rows: auto auto auto minmax(0, 1fr);
 }
 
 .fv-header {
@@ -158,7 +164,7 @@ select {
 .fv-main {
   display: grid;
   grid-template-columns: minmax(300px, 1.15fr) minmax(200px, 0.75fr) minmax(215px, 0.85fr);
-  grid-template-rows: minmax(170px, 1fr) minmax(180px, 1fr) minmax(140px, 0.75fr) 84px;
+  grid-template-rows: minmax(170px, 1fr) minmax(220px, 1fr) minmax(140px, 0.75fr) 84px;
   /*
    * The side column spans two rows, because output, metrics and the sparkline stacked into one row
    * left two counters visible and the curve below the fold. The timeline is a strip across the
@@ -242,6 +248,9 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
   gap: 8px;
   padding: 7px 10px;
   background: var(--fv-surface-2);
@@ -342,6 +351,8 @@ select {
 }
 
 .fv-frame {
+  min-width: 0;
+  overflow-wrap: anywhere;
   border: 1px solid var(--fv-border);
   border-left: 3px solid var(--fv-accent);
   border-radius: 6px;
@@ -609,6 +620,7 @@ select {
 
 .fv-transport {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -622,7 +634,7 @@ select {
   align-items: center;
   gap: 8px;
   flex: 1;
-  min-width: 220px;
+  min-width: min(220px, 100%);
 }
 
 .fv-scrub input {
@@ -650,7 +662,14 @@ select {
 .fv-picker {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 8px;
+}
+
+.fv-picker .fv-note {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .fv-picker select {
@@ -701,8 +720,9 @@ select {
 /* Desktop-first, as specified. Narrow screens get a single readable column. */
 @media (max-width: 1200px) {
   .fv-main {
-    grid-template-columns: minmax(300px, 1.2fr) minmax(240px, 1fr);
-    grid-template-rows: minmax(190px, 1fr) minmax(180px, 0.8fr) minmax(180px, 0.8fr);
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    grid-template-rows: minmax(190px, 1fr) minmax(180px, 1fr) minmax(180px, 1fr)
+      minmax(140px, 0.8fr) 84px;
     grid-template-areas:
       "code      stack"
       "heap      vars"
@@ -714,8 +734,9 @@ select {
 
 @media (max-width: 860px) {
   .fv-main {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: auto;
     grid-template-areas:
       "code"
       "stack"
@@ -731,6 +752,15 @@ select {
     min-height: 40vh;
   }
 
+  /* Keep long traces inspectable without making the next pane thousands of pixels away. */
+  .fv-area.is-stack .fv-pane,
+  .fv-area.is-vars .fv-pane,
+  .fv-area.is-narration .fv-pane,
+  .fv-area.is-side .fv-pane,
+  .fv-area.is-timeline .fv-pane {
+    max-height: min(42vh, 360px);
+  }
+
   .fv-column {
     grid-template-rows: auto auto;
   }
@@ -742,6 +772,12 @@ select {
   .fv-app {
     height: auto;
     overflow: visible;
+    grid-template-rows: none;
+    grid-auto-rows: auto;
+  }
+
+  .fv-app.is-run {
+    grid-template-rows: none;
   }
 
   .fv-main {
@@ -830,7 +866,7 @@ select {
   font-size: 12px;
   color: var(--fv-text);
   background: var(--fv-surface);
-  border: 1px solid var(--fv-line);
+  border: 1px solid var(--fv-border);
   border-radius: 6px;
   padding: 4px 6px;
 }
@@ -863,12 +899,23 @@ select {
   font-size: 12px;
 }
 
-.fv-stdin-prefill textarea,
+.fv-stdin-prefill textarea {
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+  font: 13px var(--fv-mono);
+  color: var(--fv-text);
+  background: var(--fv-surface);
+  border: 1px solid var(--fv-border);
+  border-radius: 6px;
+  padding: 7px 9px;
+}
 
 /* The program is waiting on a person, so it reads as a question rather than a stalled screen. */
 .fv-ask {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 9px;
   padding: 9px 11px;
   border-radius: 6px;
@@ -877,9 +924,11 @@ select {
 }
 
 .fv-ask-prompt {
+  min-width: 0;
   font-family: var(--fv-mono);
   color: var(--fv-active);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .fv-ask input {
@@ -953,6 +1002,7 @@ select {
 .fv-heap-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   text-transform: none;
   letter-spacing: normal;

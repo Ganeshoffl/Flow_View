@@ -79,7 +79,7 @@ export function App() {
   const [highlighted, setHighlighted] = useState<number | undefined>(undefined);
 
   return (
-    <div className="fv-app">
+    <div className={`fv-app ${mode === "run" ? "is-run" : "is-examples"}`}>
       <header className="fv-header">
         <div className="fv-logo">
           flow<span>_</span>view

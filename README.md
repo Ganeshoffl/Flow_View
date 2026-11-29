@@ -79,6 +79,11 @@ python conformance/runner.py
 pnpm test
 ```
 
+For the optional real-browser responsive gate, start `flow-view --no-browser` and run
+`python scripts/verify-layout.py http://127.0.0.1:7474` with Python Playwright and Edge available.
+It exercises all five adapters at five viewport sizes, deep stacks, input, fold expansion, saved
+sessions and the Examples view. Pane scrolling is intentional on short desktop screens.
+
 The development extra includes the HTTP client needed by recent Starlette TestClient releases. See
 `PROJECT_AUDIT.md` for measured gates.
 
