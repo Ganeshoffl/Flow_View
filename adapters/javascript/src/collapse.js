@@ -207,6 +207,13 @@ export class LoopCollapser {
     this.keepTail = Math.max(0, options.keepTail ?? DEFAULT_KEEP_TAIL);
     this.chunk = Math.max(1, options.chunk ?? DEFAULT_CHUNK);
     this.minIterations = Math.max(0, options.minIterations ?? DEFAULT_MIN_ITERATIONS);
+    this.expand = options.expand ?? null;
+    if (this.expand !== null && (
+      !Number.isInteger(this.expand.region) || this.expand.region < 0 ||
+      !Number.isInteger(this.expand.fromIter) || this.expand.fromIter < 0 ||
+      !Number.isInteger(this.expand.toIter) || this.expand.toIter < this.expand.fromIter ||
+      this.expand.toIter - this.expand.fromIter >= 64
+    )) throw new RangeError("expansion needs a region and at most 64 consecutive iterations");
     this.seq = options.seq ?? (() => 0);
     this.stack = [];
     this.foldedIterations = 0;
@@ -278,6 +285,14 @@ export class LoopCollapser {
     }
 
     active.seen += 1;
+
+    const iteration = Number(data.i ?? -1);
+    if (active.region === this.expand?.region &&
+        iteration >= this.expand.fromIter && iteration <= this.expand.toIter) {
+      out.push(...this.drainTail(active));
+      out.push(["loop_iter", data]);
+      return out;
+    }
 
     // The head runs verbatim, and so does everything until the loop proves it is long enough to be worth
     // folding at all.

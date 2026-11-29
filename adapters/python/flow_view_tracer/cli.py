@@ -62,10 +62,19 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="a loop shorter than this is never folded",
     )
+    parser.add_argument("--expand-region", type=int)
+    parser.add_argument("--expand-from-iter", type=int)
+    parser.add_argument("--expand-to-iter", type=int)
     parser.add_argument("--allow-network", action="store_true")
     parser.add_argument("--allow-subprocesses", action="store_true")
     parser.add_argument("--no-filesystem-guard", action="store_true")
     args = parser.parse_args(argv)
+    expanding = (args.expand_region, args.expand_from_iter, args.expand_to_iter)
+    if any(value is not None for value in expanding):
+        if (any(value is None for value in expanding) or args.no_collapse
+                or args.expand_region < 0 or args.expand_from_iter < 0
+                or not args.expand_from_iter <= args.expand_to_iter < args.expand_from_iter + 64):
+            parser.error("expansion requires a region and at most 64 consecutive iterations")
 
     source_path = Path(args.source)
     try:
@@ -116,6 +125,12 @@ def main(argv: list[str] | None = None) -> int:
                 else args.collapse_min
             ),
         }
+        if args.expand_region is not None:
+            collapse.update({
+                "expand_region": args.expand_region,
+                "expand_from_iter": args.expand_from_iter,
+                "expand_to_iter": args.expand_to_iter,
+            })
 
     options = TracerOptions(
         max_depth=args.max_depth,

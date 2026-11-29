@@ -9,7 +9,7 @@
  * nothing here changes.
  */
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { FIXTURES, getFixture } from "@flow-view/trace-fixtures";
 import {
@@ -22,16 +22,20 @@ import {
   StackPane,
   TimelinePane,
   VariablesPane,
+  useTraceVersion,
 } from "@flow-view/renderers";
 import { TraceStore } from "@flow-view/trace-store";
-import type { Language } from "@flow-view/trace-schema";
+import { STEPPABLE_EVENT_TYPES, type EventType, type Language, type Trace, type TraceEvent } from "@flow-view/trace-schema";
 
 import { Editor } from "./Editor.js";
+import { rerunExpanded } from "./expandRun.js";
+import type { FoldSelection } from "./expandTrace.js";
 import { RunControls } from "./RunControls.js";
 import { parseSavedSession, serializeSession, sessionFileLimit } from "./traceFiles.js";
 import { useLiveRun } from "./useLiveRun.js";
 
 type Mode = "run" | "examples";
+type FoldEvent = Extract<TraceEvent, { t: "collapse" }>;
 
 /**
  * The program each language opens with.
@@ -126,6 +130,21 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
   const [recordedSource, setRecordedSource] = useState("");
   const [sessionError, setSessionError] = useState<string | undefined>();
   const fileInput = useRef<HTMLInputElement>(null);
+  const [originalTrace, setOriginalTrace] = useState<Trace | undefined>();
+  const [originalStep, setOriginalStep] = useState(0);
+  const [expanding, setExpanding] = useState(false);
+  const expansionAbort = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    const pending = expansionAbort.current;
+    expansionAbort.current = null;
+    pending?.abort();
+  }, []);
+  const cancelExpansion = useCallback(() => {
+    expansionAbort.current?.abort();
+    expansionAbort.current = null;
+    setExpanding(false);
+  }, []);
 
   // The language of the trace being *shown*, which is not necessarily the one selected: switching the
   // selector while a JavaScript run is on screen must not relabel it as Python and re-highlight it with the
@@ -157,6 +176,8 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
   const [editing, setEditing] = useState(true);
 
   const run = useCallback(() => {
+    cancelExpansion();
+    setOriginalTrace(undefined);
     setEditing(false);
     setRecordedSource(source);
     setSessionError(undefined);
@@ -165,7 +186,7 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
       language,
       stdin: stdin.trim() ? stdin : undefined,
     });
-  }, [live, source, language, stdin]);
+  }, [cancelExpansion, live, source, language, stdin]);
 
   const saveSession = useCallback(() => {
     const trace = live.exportTrace();
@@ -185,9 +206,13 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
   }, [live, recordedSource]);
 
   const openSession = useCallback(async (file: File) => {
+    // An in-flight rerun must not import its result while the chosen file is being parsed.
+    cancelExpansion();
     try {
       if (file.size > sessionFileLimit()) throw new Error("The session exceeds the 64 MB import limit.");
       const saved = await parseSavedSession(await file.text());
+      cancelExpansion();
+      setOriginalTrace(undefined);
       live.importTrace(saved.trace);
       setSource(saved.source);
       setRecordedSource(saved.source);
@@ -198,7 +223,66 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
     } catch (error) {
       setSessionError(error instanceof Error ? error.message : "Could not open this session.");
     }
-  }, [live, onHighlight]);
+  }, [cancelExpansion, live, onHighlight]);
+
+  const expandFold = useCallback(async (fold: FoldEvent) => {
+    if (expansionAbort.current || fold.from_iter === undefined || fold.to_iter === undefined) return;
+    const base = originalTrace ?? live.exportTrace();
+    if (!base || !recordedSource || !live.store.isComplete) {
+      setSessionError("A completed run with its source is needed to expand a fold.");
+      return;
+    }
+    if (!window.confirm("Expansion reruns the entire program. File and network side effects may repeat. Continue?")) {
+      return;
+    }
+    const selection: FoldSelection = {
+      region: fold.region,
+      from_iter: fold.from_iter,
+      to_iter: Math.min(fold.to_iter, fold.from_iter + 31),
+    };
+    const answers = base.events.filter((event) => event.t === "stdin_response")
+      .map((event) => event.text);
+    const abort = new AbortController();
+    expansionAbort.current = abort;
+    setExpanding(true);
+    setSessionError(undefined);
+    try {
+      const { trace, first } = await rerunExpanded(base, {
+        source: recordedSource,
+        language: base.session.language,
+        stdin: answers.length ? `${answers.join("\n")}\n` : undefined,
+        limits: base.session.limits,
+      }, selection, abort.signal);
+      if (abort.signal.aborted) return;
+      if (!originalTrace) {
+        setOriginalTrace(base);
+        setOriginalStep(fold.step ?? 0);
+      }
+      live.importTrace(trace);
+      const next = trace.events.slice(first + 1).find((event) => event.step !== undefined);
+      if (next?.step !== undefined) live.store.seekStep(next.step);
+      onHighlight(undefined);
+    } catch (error) {
+      if (!abort.signal.aborted) {
+        setSessionError(error instanceof Error ? error.message : "Could not expand the selected iterations.");
+      }
+    } finally {
+      if (expansionAbort.current === abort) {
+        expansionAbort.current = null;
+        setExpanding(false);
+      }
+    }
+  }, [originalTrace, live, recordedSource, onHighlight]);
+
+  const collapseDetail = useCallback(() => {
+    if (!originalTrace) return;
+    cancelExpansion();
+    live.importTrace(originalTrace);
+    live.store.seekStep(originalStep);
+    setOriginalTrace(undefined);
+    setSessionError(undefined);
+    onHighlight(undefined);
+  }, [cancelExpansion, live, onHighlight, originalStep, originalTrace]);
 
   // The code pane shows the source the *running* trace belongs to, not whatever has been typed
   // since. Highlighting line 4 of a program the user has edited underneath would point at the wrong
@@ -249,6 +333,16 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
             if (file) void openSession(file);
           }}
         />
+        {started ? (
+          <FoldControls
+            store={live.store}
+            language={tracedLanguage}
+            expanded={originalTrace !== undefined}
+            busy={expanding}
+            onExpand={expandFold}
+            onCollapse={collapseDetail}
+          />
+        ) : null}
         {sessionError ? <span role="alert" className="fv-note is-warn">{sessionError}</span> : null}
       </div>
 
@@ -296,6 +390,42 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
           <TimelinePane store={live.store} language={tracedLanguage} />
         </div>
       </main>
+    </>
+  );
+}
+
+function FoldControls({ store, language, expanded, busy, onExpand, onCollapse }: {
+  readonly store: TraceStore;
+  readonly language: Language;
+  readonly expanded: boolean;
+  readonly busy: boolean;
+  readonly onExpand: (fold: FoldEvent) => void;
+  readonly onCollapse: () => void;
+}) {
+  useTraceVersion(store);
+  let fold: FoldEvent | undefined;
+  for (let index = store.position - 1; index >= 0; index--) {
+    const event = store.eventAt(index);
+    if (!event) break;
+    if (STEPPABLE_EVENT_TYPES.has(event.t as EventType)) {
+      if (event.t === "collapse") fold = event;
+      break;
+    }
+  }
+  const selectable = fold?.from_iter !== undefined && fold.to_iter !== undefined;
+  const supported = language === "python" || language === "javascript";
+  return (
+    <>
+      {expanded ? <button type="button" onClick={onCollapse} disabled={busy}>Collapse expanded detail</button> : null}
+      {selectable && supported && fold ? (
+        <button type="button" disabled={busy || !store.isComplete} onClick={() => onExpand(fold!)}
+          title="Rerun the program to inspect up to 32 recorded iterations; side effects may repeat">
+          {busy ? "Re-running detail…" : "Rerun to expand iterations"}
+        </button>
+      ) : selectable && !supported ? (
+        <span className="fv-muted">Expansion is not available for this native adapter.</span>
+      ) : null}
+      {busy && !selectable ? <span className="fv-muted" aria-live="polite">Re-running detail…</span> : null}
     </>
   );
 }

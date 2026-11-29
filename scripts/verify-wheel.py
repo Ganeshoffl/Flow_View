@@ -53,6 +53,47 @@ assert "".join(event["text"] for event in events if event["t"] == "stdout") == "
 assert events[-1]["t"] == "run_end" and events[-1]["status"] == "ok"
 print("Installed wheel: JavaScript tracing, CRLF stdin, and trace invariants passed")
 
+# Exercise the installed (not checkout) Python and bundled Node CLIs with a selected folded window.
+# A wheel can contain an older CLI even when source-tree expansion tests all pass.
+with TestClient(create_app()) as client:
+    for language, source in (
+        ("python", "total = 0\nfor i in range(120):\n    total += i\nprint(total)\n"),
+        ("javascript", "let total = 0; for (let i = 0; i < 120; i++) { total += i; }\n"
+         "console.log(total);\n"),
+    ):
+        def trace_run(expand=None):
+            session = client.post("/api/session").json()
+            with client.websocket_connect(f"/api/session/{session['id']}/ws") as socket:
+                socket.send_json({"type": "run", "language": language, "source": source, "expand": expand})
+                header, recorded = None, []
+                for _ in range(4000):
+                    message = socket.receive_json()
+                    if message["type"] == "session":
+                        header = message
+                    elif message["type"] == "events":
+                        recorded.extend(message["events"])
+                    elif message["type"] == "error":
+                        raise AssertionError(message)
+                    elif message["type"] == "complete":
+                        break
+                else:
+                    raise AssertionError(f"{language} expansion run never completed")
+            assert header is not None
+            trace = {"schema": header["schema"], "session": header["session"], "events": recorded}
+            assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+            return recorded
+
+        original = trace_run()
+        fold = next(event for event in original if event["t"] == "collapse")
+        first = fold["from_iter"] + 5
+        selected = {"region": fold["region"], "from_iter": first, "to_iter": first + 3}
+        expanded = trace_run(selected)
+        assert [event["i"] for event in expanded if event["t"] == "loop_iter"
+                and event["region"] == fold["region"] and first <= event["i"] <= first + 3] == list(range(first, first + 4))
+        assert "".join(event["text"] for event in original if event["t"] == "stdout") == "7140\n"
+        assert "".join(event["text"] for event in expanded if event["t"] == "stdout") == "7140\n"
+        print(f"Installed wheel: {language} selective expansion passed")
+
 assert c_adapter_cli() == site / "flow_view_native" / "cli.py"
 if shutil.which("gcc") and shutil.which("gdb"):
     with TestClient(create_app()) as client:

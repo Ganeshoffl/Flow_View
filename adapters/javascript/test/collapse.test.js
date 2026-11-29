@@ -57,6 +57,33 @@ describe("when folding is not worth it", () => {
 });
 
 describe("when folding happens", () => {
+  it("expands only a bounded selected iteration range with identical final state", () => {
+    const { events, total } = loop(500);
+    const options = { keepHead: 2, keepTail: 2, minIterations: 0, chunk: 100 };
+    const { out } = through(events, { ...options, expand: { region: 1, fromIter: 200, toIter: 205 } });
+    const raw = out.filter(([kind]) => kind === "loop_iter").map(([, value]) => value.i);
+    for (let i = 200; i <= 205; i++) expect(raw).toContain(i);
+    expect(raw.length + collapses(out).reduce((sum, fold) => sum + fold.iterations, 0)).toBe(500);
+    let lastTotal = 0;
+    let iterations = 0;
+    for (const [kind, value] of out) {
+      if (kind === "var_set" && value.name === "total") lastTotal = value.value.prim;
+      if (kind === "collapse") {
+        const effect = value.effects.find((entry) => entry.key === "total");
+        if (effect) lastTotal = effect.after.prim;
+        iterations += value.metrics?.iteration ?? 0;
+      }
+      if (kind === "metric" && value.name === "iteration") iterations += value.delta;
+    }
+    expect(lastTotal).toBe(total);
+    expect(iterations).toBe(500);
+  });
+
+  it("rejects an unbounded expansion range", () => {
+    expect(() => new LoopCollapser({ expand: { region: 1, fromIter: 0, toIter: 64 } }))
+      .toThrow(/64 consecutive/);
+  });
+
   it("keeps the head and the tail verbatim and folds the middle", () => {
     const { events } = loop(60);
     const { out } = through(events, { minIterations: 20, keepHead: 3, keepTail: 3 });

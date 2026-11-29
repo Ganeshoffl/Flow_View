@@ -199,6 +199,21 @@ class TestTheCollapserAlone:
         assert folds[0]["to_iter"] == 496
         assert folds[0]["iterations"] == 495
 
+    def test_a_selected_middle_window_is_replayed_without_unbounded_detail(self) -> None:
+        original = self.build(500, keep_head=2, keep_tail=2, min_iterations=0, chunk=100)
+        expanded = self.build(500, keep_head=2, keep_tail=2, min_iterations=0, chunk=100,
+                              expand_region=1, expand_from_iter=200, expand_to_iter=205)
+        raw = [data["i"] for kind, data in expanded if kind == "loop_iter"]
+        assert set(range(200, 206)) <= set(raw)
+        assert sum(data["iterations"] for kind, data in expanded if kind == "collapse") + len(raw) == 500
+        assert replay([{"t": kind, **data} for kind, data in expanded]) == replay(
+            [{"t": kind, **data} for kind, data in original]
+        )
+
+    def test_expansion_refuses_unbounded_ranges(self) -> None:
+        with pytest.raises(ValueError, match="64 consecutive"):
+            LoopCollapser(expand_region=1, expand_from_iter=0, expand_to_iter=64)
+
     def test_the_net_effect_is_the_first_before_and_the_last_after(self) -> None:
         out = self.build(500, keep_head=2, keep_tail=2, min_iterations=0, chunk=10_000)
         fold = next(p for k, p in out if k == "collapse")

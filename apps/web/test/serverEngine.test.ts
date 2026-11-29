@@ -240,9 +240,49 @@ describe("surviving React's development-mode double mount", () => {
 
     expect(deleted).toEqual([`${BASE}/api/session/session-1`]);
   });
+
+  it("deletes a session created after cancellation without opening a socket", async () => {
+    let finishPost: ((response: unknown) => void) | undefined;
+    const pending = new Promise<unknown>((resolve) => { finishPost = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string }) => {
+      if (init?.method === "POST") return pending;
+      if (init?.method === "DELETE") deleted.push(url);
+      return { ok: true, status: 204 };
+    }));
+    const engine = new ServerEngine(BASE);
+    const handlers = recorder();
+    const running = engine.run(PROGRAM("a = 1\n"), handlers);
+    engine.dispose();
+    finishPost?.({ ok: true, json: async () => ({ id: "late-session" }) });
+    await running;
+
+    expect(deleted).toEqual([`${BASE}/api/session/late-session`]);
+    expect(FakeSocket.instances).toHaveLength(0);
+    expect(handlers.statuses).toEqual(["starting"]);
+  });
 });
 
 describe("reporting trouble rather than hiding it", () => {
+  it("reports an interrupted socket instead of leaving a run pending", async () => {
+    const engine = new ServerEngine(BASE);
+    const handlers = recorder();
+    await engine.run(PROGRAM("a = 1\n"), handlers);
+    const socket = FakeSocket.instances.at(-1)!;
+    socket.open();
+    socket.close();
+
+    expect(handlers.statuses).toEqual(["starting", "running", "error"]);
+    expect(handlers.errors).toEqual(["The connection closed before the run finished."]);
+  });
+
+  it("does not report a completed socket closing as an error", async () => {
+    const engine = new ServerEngine(BASE);
+    const handlers = recorder();
+    const socket = await completeRun(engine, "a = 1\n", handlers);
+    socket.close();
+    expect(handlers.errors).toEqual([]);
+  });
+
   it("says the server is unreachable instead of failing silently", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("connection refused"))));
     const engine = new ServerEngine(BASE);

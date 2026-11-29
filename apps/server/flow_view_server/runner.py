@@ -40,20 +40,18 @@ from .windows_job import WindowsJob
 __all__ = ["RunLimits", "RunRequest", "Runner", "platform_guards"]
 
 def _adapters_root() -> Path:
-    """Where the Python tracer lives.
+    """Use the checkout's Python tracer when running source, otherwise the installed package.
 
-    Installed, it is a top-level package beside this one; in a checkout it is under `adapters/python`.
-    The old answer was `parents[3]`, which is the repo root only in a checkout — so an installed
-    flow_view looked for the tracer in whatever directory happened to sit three levels above
-    site-packages, found nothing, and every run failed.
-
-    Resolved through the import system rather than by guessing, because that is the one thing that
-    knows where a package ended up.
+    An older installed wheel may coexist with a newer checkout. Import discovery alone would
+    launch that stale tracer even while the server itself runs from the checkout.
     """
+    checkout = Path(__file__).resolve().parents[3] / "adapters" / "python"
+    if (checkout / "flow_view_tracer" / "cli.py").is_file():
+        return checkout
     spec = importlib.util.find_spec("flow_view_tracer")
     if spec is not None and spec.origin:
         return Path(spec.origin).resolve().parent.parent
-    return Path(__file__).resolve().parents[3] / "adapters" / "python"
+    return checkout
 
 
 ADAPTERS = _adapters_root()
@@ -170,6 +168,9 @@ def _python_adapter(workdir: str, limits: "RunLimits") -> Adapter:
                 "--memory-mb",
                 "--output-bytes",
                 "--complete-heap",
+                "--expand-region",
+                "--expand-from-iter",
+                "--expand-to-iter",
             }
         ),
         env={
@@ -216,6 +217,9 @@ def _javascript_adapter(workdir: str, limits: "RunLimits") -> Adapter:
                 "--wall-ms",
                 "--memory-mb",
                 "--output-bytes",
+                "--expand-region",
+                "--expand-from-iter",
+                "--expand-to-iter",
             }
         ),
         # Nothing extra. The PYTHON* variables the Python child needs are meaningless here, and passing
@@ -320,6 +324,7 @@ class RunRequest:
     stdin: str | None = None
     limits: RunLimits = field(default_factory=RunLimits)
     complete_heap: bool = False
+    expand: tuple[int, int, int] | None = None  # region, first iteration, last iteration
 
 
 def platform_guards() -> dict[str, bool]:
@@ -415,6 +420,8 @@ class Runner:
     # -- lifecycle ---------------------------------------------------------
 
     async def start(self) -> None:
+        if self.request.expand is not None and self.request.language not in {"python", "javascript"}:
+            raise ValueError(f"{self.request.language} cannot expand collapsed loops yet.")
         self._workdir = tempfile.mkdtemp(prefix="flow_view_run_")
         limits = self.request.limits
         adapter = adapter_for(self.request.language, self._workdir, limits)
@@ -432,6 +439,9 @@ class Runner:
             ("--memory-mb", str(limits.memory_mb)),
             ("--output-bytes", str(limits.output_bytes)),
             ("--complete-heap", None if self.request.complete_heap else "skip"),
+            ("--expand-region", str(self.request.expand[0]) if self.request.expand else "skip"),
+            ("--expand-from-iter", str(self.request.expand[1]) if self.request.expand else "skip"),
+            ("--expand-to-iter", str(self.request.expand[2]) if self.request.expand else "skip"),
         ]
         for flag, value in optional:
             if flag not in adapter.accepts:

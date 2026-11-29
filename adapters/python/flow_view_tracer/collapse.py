@@ -201,8 +201,19 @@ class LoopCollapser:
         keep_tail: int = DEFAULT_KEEP_TAIL,
         chunk: int = DEFAULT_CHUNK,
         min_iterations: int = DEFAULT_MIN_ITERATIONS,
+        expand_region: int | None = None,
+        expand_from_iter: int = 0,
+        expand_to_iter: int = -1,
         seq: Callable[[], int] | None = None,
     ) -> None:
+        if expand_region is not None and (
+            expand_region < 0 or expand_from_iter < 0 or expand_to_iter < expand_from_iter
+            or expand_to_iter - expand_from_iter >= 64
+        ):
+            raise ValueError("expansion needs a region and at most 64 consecutive iterations")
+        self.expand_region = expand_region
+        self.expand_from_iter = expand_from_iter
+        self.expand_to_iter = expand_to_iter
         self.keep_head = max(0, keep_head)
         self.keep_tail = max(0, keep_tail)
         self.chunk = max(1, chunk)
@@ -268,6 +279,15 @@ class LoopCollapser:
             active.current = None
 
         active.seen += 1
+
+        # Expansion re-runs the program, folding everything except the selected bounded window.
+        # Flush the preceding summary and tail first so raw events retain their execution order.
+        iteration = int(data.get("i", -1))
+        if (active.region == self.expand_region
+                and self.expand_from_iter <= iteration <= self.expand_to_iter):
+            out.extend(self._drain_tail(active))
+            out.append(("loop_iter", data))
+            return out
 
         # The head runs verbatim, and so does everything until the loop proves it is long enough to be
         # worth folding at all.

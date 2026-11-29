@@ -221,6 +221,19 @@ async def _start_run(websocket: WebSocket, session: Session, message: dict[str, 
         )
         return
 
+    expand_in = message.get("expand")
+    expand: tuple[int, int, int] | None = None
+    if expand_in is not None:
+        if language not in {"python", "javascript"} or not isinstance(expand_in, dict):
+            await websocket.send_json({"type": "error", "message": "Only Python/JavaScript loop detail can be expanded."})
+            return
+        values = [expand_in.get(key) for key in ("region", "from_iter", "to_iter")]
+        if (any(type(value) is not int for value in values)
+                or values[0] < 0 or values[1] < 0 or not values[1] <= values[2] < values[1] + 64):
+            await websocket.send_json({"type": "error", "message": "Expansion requires at most 64 valid iterations."})
+            return
+        expand = (values[0], values[1], values[2])
+
     limits_in = message.get("limits") or {}
     limits = RunLimits(
         max_steps=int(limits_in.get("max_steps", 200_000)),
@@ -236,6 +249,7 @@ async def _start_run(websocket: WebSocket, session: Session, message: dict[str, 
         stdin=message.get("stdin") or None,
         limits=limits,
         complete_heap=bool(message.get("complete_heap", False)),
+        expand=expand,
     )
 
     runner = Runner(request)

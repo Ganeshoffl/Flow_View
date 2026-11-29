@@ -619,6 +619,103 @@ class TestRunningJava:
         assert events[-1]["status"] == "ok"
 
 
+class TestLoopExpansion:
+    @pytest.mark.parametrize("language", ["python", "javascript"])
+    def test_rerun_exposes_only_selected_iterations(self, client: Any, language: str) -> None:
+        if language == "javascript" and node_is_absent():
+            pytest.skip("Node is not installed")
+        source = (
+            "total=0\nfor i in range(300):\n    total+=i\nprint(total)\n"
+            if language == "python" else
+            "let total=0;\nfor(let i=0;i<300;i++){\n  total+=i;\n}\nconsole.log(total);\n"
+        )
+        original = run_program(client, source, language=language)
+        assert not original["errors"]
+        fold = next(e for e in original["events"] if e["t"] == "collapse")
+        first = fold["from_iter"] + 10
+        replay = run_program(client, source, language=language, expand={
+            "region": fold["region"], "from_iter": first, "to_iter": first + 3
+        })
+        assert not replay["errors"], replay["errors"]
+        detailed = {e["i"] for e in replay["events"]
+                    if e["t"] == "loop_iter" and e["region"] == fold["region"]}
+        assert set(range(first, first + 4)) <= detailed
+        assert "".join(e["text"] for e in original["events"] if e["t"] == "stdout") == (
+            "".join(e["text"] for e in replay["events"] if e["t"] == "stdout")
+        )
+        document = {"schema": replay["header"]["schema"],
+                    "session": replay["header"]["session"], "events": replay["events"]}
+        assert validate_trace(document).valid and check_trace_invariants(document).valid
+
+    def test_nested_region_expansion_preserves_other_loops(self, client: Any) -> None:
+        source = ("total=0\nfor outer in range(2):\n"
+                  "    for inner in range(250):\n        total+=inner\nprint(total)\n")
+        original = run_program(client, source)
+        assert not original["errors"]
+        folds = [e for e in original["events"] if e["t"] == "collapse"]
+        assert len({e["region"] for e in folds}) >= 2
+        selected = folds[-1]
+        first = selected["from_iter"] + 5
+        replay = run_program(client, source, expand={
+            "region": selected["region"], "from_iter": first, "to_iter": first + 7
+        })
+        assert not replay["errors"]
+        assert {e["i"] for e in replay["events"] if e["t"] == "loop_iter"
+                and e["region"] == selected["region"]} >= set(range(first, first + 8))
+        assert "".join(e["text"] for e in replay["events"] if e["t"] == "stdout") == "62250\n"
+        assert any(e["t"] == "collapse" and e["region"] != selected["region"]
+                   for e in replay["events"])
+        document = {"schema": replay["header"]["schema"],
+                    "session": replay["header"]["session"], "events": replay["events"]}
+        assert validate_trace(document).valid and check_trace_invariants(document).valid
+
+    def test_output_inside_a_loop_is_never_swallowed_by_expansion(self, client: Any) -> None:
+        source = ("total=0\nfor i in range(300):\n    total+=i\n"
+                  "    if i==150:\n        print('middle')\nprint(total)\n")
+        original = run_program(client, source)
+        assert not original["errors"]
+        fold = next(e for e in original["events"] if e["t"] == "collapse")
+        assert fold["to_iter"] < 150
+        replay = run_program(client, source, expand={
+            "region": fold["region"], "from_iter": fold["from_iter"] + 4,
+            "to_iter": fold["from_iter"] + 7
+        })
+        assert not replay["errors"]
+        replay_output = "".join(e["text"] for e in replay["events"] if e["t"] == "stdout")
+        original_output = "".join(e["text"] for e in original["events"] if e["t"] == "stdout")
+        assert replay_output == original_output == "middle\n44850\n"
+        assert [e["status"] for e in replay["events"] if e["t"] == "run_end"] == ["ok"]
+
+    def test_large_loop_keeps_expansion_detail_bounded(self, client: Any) -> None:
+        source = "total=0\nfor i in range(5000):\n    total+=i\nprint(total)\n"
+        original = run_program(client, source)
+        assert not original["errors"]
+        folds = [e for e in original["events"] if e["t"] == "collapse"]
+        selected = folds[len(folds) // 2]
+        first = selected["from_iter"] + 10
+        replay = run_program(client, source, expand={
+            "region": selected["region"], "from_iter": first, "to_iter": first + 31
+        })
+        assert not replay["errors"]
+        raw_before = {e["i"] for e in original["events"] if e["t"] == "loop_iter"}
+        raw_after = {e["i"] for e in replay["events"] if e["t"] == "loop_iter"}
+        newly_visible = raw_after - raw_before
+        assert set(range(first, first + 32)) <= newly_visible
+        # The three buffered tail iterations plus the current iteration preceding the
+        # selected window may also become visible when the earlier fold is flushed.
+        assert 32 <= len(newly_visible) <= 36
+        assert len(raw_after) + sum(e["iterations"] for e in replay["events"]
+                                    if e["t"] == "collapse") == 5000
+        assert len(replay["events"]) < 1000, "detail must stay bounded instead of replaying all 5000 iterations"
+        assert "".join(e["text"] for e in replay["events"] if e["t"] == "stdout") == "12497500\n"
+
+    def test_rejects_out_of_range_or_native_expansion(self, client: Any) -> None:
+        for language, selection in (("python", {"region": 1, "from_iter": 0, "to_iter": 64}),
+                                    ("java", {"region": 1, "from_iter": 0, "to_iter": 1})):
+            result = run_program(client, "print(1)", language=language, expand=selection)
+            assert result["errors"] and "expan" in result["errors"][0]["message"].lower()
+
+
 @needs_node
 class TestRunningJavaScript:
     """The same seams as `TestRunning`, through the other adapter.

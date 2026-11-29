@@ -53,6 +53,16 @@ stay on your machine; there is no account or upload service. The current browser
 never execute it unless you deliberately press **Run again**. A large file can pause the tab while
 its trace is validated and indexed (a 19 MB, 100k-step import took ~4.5 s in headless Edge on Windows).
 
+### Inspect a folded loop
+
+For a completed **Python or JavaScript** run, move the playhead to a collapsed loop step and select
+**Rerun to expand iterations**. After confirming, the local adapter reruns the **entire** program,
+retaining at most 32 selected iterations in detail while folding the rest. This is not ordinary
+playback: file and network side effects can happen again. Recorded input answers are reused; if the
+new run requests different input, changes its output/final state/limit result, or omits an iteration,
+its detail is rejected and the original trace remains untouched. **Collapse expanded detail** restores
+the original playback. C, C++ and Java folds do not yet support on-demand expansion.
+
 ## Development checks
 
 Install pnpm 10 and Python 3.10+, then build the web UI and bundled JavaScript adapter **before**

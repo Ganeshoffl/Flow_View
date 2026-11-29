@@ -40,6 +40,9 @@ function parseArgs(argv) {
     collapseKeep: null,
     collapseChunk: null,
     collapseMin: null,
+    expandRegion: null,
+    expandFrom: null,
+    expandTo: null,
   };
   args.unknown = [];
   for (let i = 0; i < argv.length; i++) {
@@ -54,6 +57,9 @@ function parseArgs(argv) {
     else if (flag === "--collapse-keep") args.collapseKeep = Number(next());
     else if (flag === "--collapse-chunk") args.collapseChunk = Number(next());
     else if (flag === "--collapse-min") args.collapseMin = Number(next());
+    else if (flag === "--expand-region") args.expandRegion = Number(next());
+    else if (flag === "--expand-from-iter") args.expandFrom = Number(next());
+    else if (flag === "--expand-to-iter") args.expandTo = Number(next());
     // Accepted and ignored, on purpose. The server sends the same flags to every adapter, and a memory
     // ceiling for JavaScript is V8's business — it is applied by the caller as `--max-old-space-size`
     // before this script ever runs, so there is nothing to do with the number here.
@@ -71,6 +77,15 @@ function parseArgs(argv) {
 
 async function main(argv) {
   const args = parseArgs(argv);
+  const selection = [args.expandRegion, args.expandFrom, args.expandTo];
+  if (selection.some((part) => part !== null) && (
+    !args.collapse || selection.some((part) => !Number.isInteger(part)) ||
+    args.expandRegion < 0 || args.expandFrom < 0 || args.expandTo < args.expandFrom ||
+    args.expandTo - args.expandFrom >= 64
+  )) {
+    process.stderr.write("Expansion needs a region and at most 64 consecutive iterations.\n");
+    return 2;
+  }
   if (!args.source) {
     process.stdout.write(
       JSON.stringify({ seq: 0, t: "note", level: "warn", text: "--source is required" }) + "\n",
@@ -97,6 +112,9 @@ async function main(argv) {
         keepTail: args.collapseKeep ?? DEFAULT_KEEP_TAIL,
         chunk: args.collapseChunk ?? DEFAULT_CHUNK,
         minIterations: args.collapseMin ?? DEFAULT_MIN_ITERATIONS,
+        expand: args.expandRegion === null ? null : {
+          region: args.expandRegion, fromIter: args.expandFrom, toIter: args.expandTo,
+        },
       })
     : null;
 

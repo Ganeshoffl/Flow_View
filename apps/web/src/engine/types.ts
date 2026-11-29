@@ -43,6 +43,8 @@ export interface RunOptions {
     readonly memory_mb?: number;
     readonly output_bytes?: number;
   };
+  /** Re-run one bounded iteration window without folding it; other regions remain folded. */
+  readonly expand?: { readonly region: number; readonly from_iter: number; readonly to_iter: number };
   /** Read the whole reachable heap each step. Correct at any size, affordable only when small. */
   readonly completeHeap?: boolean;
 }

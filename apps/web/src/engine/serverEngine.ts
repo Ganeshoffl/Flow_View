@@ -26,7 +26,7 @@ export class ServerEngine implements Engine {
   private socket: WebSocket | null = null;
   private sessionId: string | null = null;
   private handlers: EngineHandlers | null = null;
-  private disposed = false;
+  private generation = 0;
 
   constructor(private readonly baseUrl: string = "") {}
 
@@ -39,6 +39,7 @@ export class ServerEngine implements Engine {
   }
 
   async run(options: RunOptions, handlers: EngineHandlers): Promise<void> {
+    const generation = ++this.generation;
     this.handlers = handlers;
     handlers.onStatus("starting");
 
@@ -50,6 +51,7 @@ export class ServerEngine implements Engine {
       if (!created.ok) throw new Error(`server answered ${created.status}`);
       sessionId = ((await created.json()) as { id: string }).id;
     } catch (error) {
+      if (generation !== this.generation) return;
       handlers.onStatus("error");
       handlers.onError(
         "Could not reach the flow_view server.",
@@ -57,12 +59,19 @@ export class ServerEngine implements Engine {
       );
       return;
     }
+    if (generation !== this.generation) {
+      void fetch(`${this.baseUrl}/api/session/${sessionId}`, { method: "DELETE", keepalive: true })
+        .catch(() => undefined);
+      return;
+    }
     this.sessionId = sessionId;
 
     const socket = new WebSocket(this.socketUrl(sessionId));
     this.socket = socket;
+    let finished = false;
 
     socket.addEventListener("open", () => {
+      if (generation !== this.generation) return;
       socket.send(
         JSON.stringify({
           type: "run",
@@ -71,12 +80,14 @@ export class ServerEngine implements Engine {
           stdin: options.stdin ?? null,
           limits: options.limits ?? null,
           complete_heap: options.completeHeap ?? false,
+          expand: options.expand ?? null,
         }),
       );
       handlers.onStatus("running");
     });
 
     socket.addEventListener("message", (event) => {
+      if (generation !== this.generation) return;
       let message: ServerMessage;
       try {
         message = JSON.parse(String(event.data)) as ServerMessage;
@@ -84,18 +95,25 @@ export class ServerEngine implements Engine {
         handlers.onError("The server sent something unreadable.");
         return;
       }
+      if (message.type === "complete" || message.type === "stopped" || message.type === "error") finished = true;
       this.dispatch(message, handlers);
     });
 
     socket.addEventListener("error", () => {
+      if (generation !== this.generation || finished) return;
       // A socket error arrives without detail by design in browsers; the close event that follows
       // carries what little there is.
       handlers.onError("The connection to the server failed.");
     });
 
     socket.addEventListener("close", () => {
-      if (this.disposed) return;
+      if (generation !== this.generation || this.socket !== socket) return;
       this.socket = null;
+      if (!finished) {
+        finished = true;
+        handlers.onStatus("error");
+        handlers.onError("The connection closed before the run finished.");
+      }
     });
   }
 
@@ -151,7 +169,7 @@ export class ServerEngine implements Engine {
   }
 
   dispose(): void {
-    this.disposed = true;
+    ++this.generation;
     this.closeSocket();
     // Ask the server to drop the session too. Without this a closed tab could leave a traced program
     // running with nobody watching it.
