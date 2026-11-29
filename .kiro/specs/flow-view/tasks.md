@@ -143,7 +143,9 @@ the exact sum. Two constraints turned out to matter more than the folding itself
 
 `collapse` gained `from_iter`/`to_iter` for 4.3: a re-run has its own seq numbers, so a span can only
 be re-requested by iteration range.
-- [ ] 4.3 Expand-on-demand by re-running a single region with folding disabled
+- [~] 4.3 Expand-on-demand by re-running a selected region with folding disabled only for a
+      bounded iteration window. Python and JavaScript pass Windows/CI gates; C, C++ and Java folded
+      spans cannot be expanded yet, so FR-34 remains partial across languages.
 - [ ] 4.4 TraceStore retention policy: detail near the playhead, summaries far from it
 - [~] 4.5 Delta-encoded snapshots with periodic full keyframes; interval adapted to heap size, tuned
       against trace bytes versus seek latency
