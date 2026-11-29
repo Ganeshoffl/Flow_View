@@ -100,7 +100,7 @@ def main() -> None:
 
         with page.expect_download() as saved:
             page.get_by_role("button", name="Save session").click()
-        page.locator('input[type="file"]').set_input_files(saved.value.path())
+        page.get_by_label("Select a Flow_View session").set_input_files(saved.value.path())
         page.locator(".fv-status.is-complete").wait_for()
         check_layout(page, "reopened session on phone")
 

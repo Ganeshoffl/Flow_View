@@ -86,6 +86,8 @@ export function StackPane({ store, language, onSelectFrame }: StackPaneProps) {
                 </div>
                 <div className="fv-frame-meta">
                   <span className="fv-muted">line {frame.line}</span>
+                  {frame.path && frame.path !== store.getSession()?.entry.path ?
+                    <span className="fv-muted" title={frame.path}>{frame.path}</span> : null}
                   {frame.active ? null : frame.returnValue === undefined ? (
                     // No value was recorded, which is not the same as returning nothing. Saying
                     // "returned —" would invent a result the trace never claimed.

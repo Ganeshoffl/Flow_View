@@ -619,6 +619,91 @@ class TestRunningJava:
         assert events[-1]["status"] == "ok"
 
 
+class TestPythonWorkspace:
+    def test_imports_user_modules_and_reports_their_source(self, client: Any) -> None:
+        modules = {
+            "MODULES/calculations.py": "def square(n):\n    return n * n\n",
+            "MODULES/helpers.py": "from MODULES.calculations import square\n\n"
+                                  "def answer(n):\n    return square(n)\n",
+        }
+        source = "from MODULES.helpers import answer\nprint(answer(5))\n"
+        result = run_program(client, source, modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "25\n"
+        header = result["header"]["session"]
+        assert {f["path"] for f in header["source_files"]} == {"main.py", *modules}
+        paths = {e["path"] for e in result["events"] if e["t"] == "step_line"}
+        assert {"main.py", *modules} <= paths
+        assert any(e["t"] == "frame_push" and e.get("path") == "MODULES/calculations.py"
+                   and e["func"] == "square" for e in result["events"])
+        document = {"schema": result["header"]["schema"], "session": header, "events": result["events"]}
+        assert validate_trace(document).valid and check_trace_invariants(document).valid
+
+    def test_package_relative_imports_and_standard_library_still_work(self, client: Any) -> None:
+        modules = {
+            "MODULES/nested/__init__.py": "",
+            "MODULES/nested/calculations.py": "def square(n): return n * n\n",
+            "MODULES/nested/helpers.py": "from .calculations import square\n"
+                                         "def result(): return square(5)\n",
+        }
+        source = ("from collections import Counter\n"
+                  "from MODULES.nested.helpers import result\n"
+                  "print(result(), Counter([1, 2, 2])[2])\n")
+        run = run_program(client, source, modules=modules)
+        assert not run["errors"]
+        assert "".join(e["text"] for e in run["events"] if e["t"] == "stdout") == "25 2\n"
+        assert any(e["t"] == "step_line" and e["path"] == "MODULES/nested/calculations.py"
+                   for e in run["events"])
+
+    def test_exception_points_at_the_user_module(self, client: Any) -> None:
+        result = run_program(client, "from MODULES.helpers import broken\nbroken()\n", modules={
+            "MODULES/helpers.py": "def broken():\n    raise ValueError('module failure')\n"
+        })
+        assert not result["errors"], result["errors"]
+        raised = [e for e in result["events"] if e["t"] == "exception_raise"]
+        assert any(e["path"] == "MODULES/helpers.py" and e["line"] == 2 for e in raised)
+        uncaught = next(e for e in result["events"] if e["t"] == "exception_uncaught")
+        assert any(entry["path"] == "MODULES/helpers.py" for entry in uncaught["stack"])
+
+    def test_missing_module_does_not_inherit_another_session(self, client: Any) -> None:
+        source = "from MODULES.calculations import square\nprint(square(5))\n"
+        first = run_program(client, source, modules={
+            "MODULES/calculations.py": "def square(n): return n * n\n"
+        })
+        assert not first["errors"] and first["events"][-1]["status"] == "ok"
+        second = run_program(client, source)
+        assert not second["errors"] and second["events"][-1]["status"] == "error"
+        assert any(e["t"] == "exception_uncaught" and e["type"] == "ModuleNotFoundError"
+                   for e in second["events"])
+
+    def test_expands_a_fold_inside_a_user_module(self, client: Any) -> None:
+        modules = {"MODULES/calculations.py": (
+            "def total(n):\n    value = 0\n    for i in range(n):\n        value += i\n    return value\n"
+        )}
+        source = "from MODULES.calculations import total\nprint(total(300))\n"
+        original = run_program(client, source, modules=modules)
+        assert not original["errors"]
+        fold = next(e for e in original["events"] if e["t"] == "collapse")
+        first = fold["from_iter"] + 4
+        selected = {"region": fold["region"], "from_iter": first, "to_iter": first + 3}
+        replay = run_program(client, source, modules=modules, expand=selected)
+        assert not replay["errors"]
+        assert {e["i"] for e in replay["events"] if e["t"] == "loop_iter"
+                and e["region"] == fold["region"]} >= set(range(first, first + 4))
+        assert [e["sha256"] for e in replay["header"]["session"]["source_files"]] == [
+            e["sha256"] for e in original["header"]["session"]["source_files"]
+        ]
+        assert "".join(e["text"] for e in replay["events"] if e["t"] == "stdout") == "44850\n"
+        trace = {"schema": replay["header"]["schema"],
+                 "session": replay["header"]["session"], "events": replay["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_rejects_unsafe_workspace_paths_before_launch(self, client: Any) -> None:
+        result = run_program(client, "print(1)\n", modules={"MODULES/../../outside.py": "x = 1"})
+        assert result["errors"] and "MODULES" in result["errors"][0]["message"]
+        assert not result["header"] and not result["events"]
+
+
 class TestLoopExpansion:
     @pytest.mark.parametrize("language", ["python", "javascript"])
     def test_rerun_exposes_only_selected_iterations(self, client: Any, language: str) -> None:

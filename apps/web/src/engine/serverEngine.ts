@@ -77,6 +77,7 @@ export class ServerEngine implements Engine {
           type: "run",
           language: options.language,
           source: options.source,
+          modules: options.modules ?? null,
           stdin: options.stdin ?? null,
           limits: options.limits ?? null,
           complete_heap: options.completeHeap ?? false,

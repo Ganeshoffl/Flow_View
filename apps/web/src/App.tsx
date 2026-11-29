@@ -33,6 +33,9 @@ import type { FoldSelection } from "./expandTrace.js";
 import { RunControls } from "./RunControls.js";
 import { parseSavedSession, serializeSession, sessionFileLimit } from "./traceFiles.js";
 import { useLiveRun } from "./useLiveRun.js";
+import { WorkspacePanel } from "./WorkspacePanel.js";
+import { ENTRY_NAMES, MAX_MODULE_BYTES, MAX_WORKSPACE_FILE_BYTES, parseWorkspace,
+  serializeWorkspace, validateModules, type SourceWorkspace } from "./workspace.js";
 
 type Mode = "run" | "examples";
 type FoldEvent = Extract<TraceEvent, { t: "collapse" }>;
@@ -128,8 +131,18 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
   const [source, setSource] = useState(STARTERS.python ?? FALLBACK_STARTER);
   const [stdin, setStdin] = useState("");
   const [recordedSource, setRecordedSource] = useState("");
+  const [recordedModules, setRecordedModules] = useState<Record<string, string>>({});
+  const [workspaceFiles, setWorkspaceFiles] = useState<Partial<Record<Language, Record<string, string>>>>({});
+  const currentModules = workspaceFiles[language] ?? {};
+  const [activeFile, setActiveFile] = useState(ENTRY_NAMES.python);
+  const [tabs, setTabs] = useState<string[]>([ENTRY_NAMES.python]);
+  const [savedWorkspace, setSavedWorkspace] = useState<SourceWorkspace | undefined>({
+    language: "python", source: STARTERS.python ?? FALLBACK_STARTER, modules: {},
+  });
   const [sessionError, setSessionError] = useState<string | undefined>();
   const fileInput = useRef<HTMLInputElement>(null);
+  const workspaceInput = useRef<HTMLInputElement>(null);
+  const moduleRevision = useRef(0);
   const [originalTrace, setOriginalTrace] = useState<Trace | undefined>();
   const [originalStep, setOriginalStep] = useState(0);
   const [expanding, setExpanding] = useState(false);
@@ -160,7 +173,10 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
    */
   const chooseLanguage = useCallback(
     (next: Language) => {
+      moduleRevision.current++;
       setLanguage(next);
+      setActiveFile(ENTRY_NAMES[next]);
+      setTabs([ENTRY_NAMES[next]]);
       const starters = Object.values(STARTERS);
       if (starters.includes(source)) {
         setSource(STARTERS[next] ?? FALLBACK_STARTER);
@@ -175,23 +191,172 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
   // program was to reload the page. Editing what you just watched is the whole loop.
   const [editing, setEditing] = useState(true);
 
+  const selectFile = useCallback((path: string) => {
+    if (path !== ENTRY_NAMES[language] && !Object.prototype.hasOwnProperty.call(currentModules, path)) return;
+    setActiveFile(path);
+    setTabs((previous) => previous.includes(path) ? previous : [...previous, path]);
+    setEditing(true);
+  }, [language, currentModules]);
+
+  const changeFile = useCallback((text: string) => {
+    if (activeFile === ENTRY_NAMES[language]) setSource(text);
+    else {
+      moduleRevision.current++;
+      setWorkspaceFiles((previous) => ({ ...previous,
+        [language]: { ...previous[language], [activeFile]: text },
+      }));
+    }
+  }, [activeFile, language]);
+
+  const createFile = useCallback((path: string) => {
+    try {
+      if (Object.keys(currentModules).some((existing) => existing.toLowerCase() === path.toLowerCase())) {
+        throw new Error(`MODULES already contains ${path}.`);
+      }
+      const modules = validateModules(language, { ...currentModules, [path]: "" });
+      moduleRevision.current++;
+      setWorkspaceFiles((previous) => ({ ...previous, [language]: modules }));
+      setActiveFile(path);
+      setEditing(true);
+      setTabs((previous) => previous.includes(path) ? previous : [...previous, path]);
+      setSessionError(undefined);
+    } catch (error) {
+      setSessionError(error instanceof Error ? error.message : "Could not create the module.");
+    }
+  }, [currentModules, language]);
+
+  const renameFile = useCallback((oldPath: string, newPath: string) => {
+    try {
+      if (!Object.prototype.hasOwnProperty.call(currentModules, oldPath)) return;
+      if (Object.keys(currentModules).some((path) => path !== oldPath &&
+          path.toLowerCase() === newPath.toLowerCase())) throw new Error(`${newPath} already exists.`);
+      const next = { ...currentModules };
+      const content = next[oldPath]!;
+      delete next[oldPath];
+      next[newPath] = content;
+      const modules = validateModules(language, next);
+      moduleRevision.current++;
+      setWorkspaceFiles((previous) => ({ ...previous, [language]: modules }));
+      setActiveFile((path) => path === oldPath ? newPath : path);
+      setTabs((previous) => previous.map((path) => path === oldPath ? newPath : path));
+      setSessionError(undefined);
+    } catch (error) {
+      setSessionError(error instanceof Error ? error.message : "Could not rename the module.");
+    }
+  }, [currentModules, language]);
+
+  const deleteFile = useCallback((path: string) => {
+    const next = { ...currentModules };
+    delete next[path];
+    moduleRevision.current++;
+    setWorkspaceFiles((previous) => ({ ...previous, [language]: next }));
+    setTabs((previous) => previous.filter((item) => item !== path));
+    if (activeFile === path) setActiveFile(ENTRY_NAMES[language]);
+    setSessionError(undefined);
+  }, [activeFile, currentModules, language]);
+
+  const uploadFiles = useCallback(async (files: FileList) => {
+    const revision = moduleRevision.current;
+    try {
+      const next = { ...currentModules };
+      for (const file of Array.from(files)) {
+        const path = `MODULES/${file.name}`;
+        if (file.size > MAX_MODULE_BYTES) throw new Error(`${file.name} exceeds the 256 KB source limit.`);
+        if (Object.keys(next).some((existing) => existing.toLowerCase() === path.toLowerCase())) {
+          throw new Error(`MODULES already contains ${path}.`);
+        }
+        next[path] = await file.text();
+      }
+      const modules = validateModules(language, next);
+      if (moduleRevision.current !== revision) {
+        throw new Error("MODULES changed during upload; retry to preserve your edits.");
+      }
+      moduleRevision.current++;
+      setWorkspaceFiles((previous) => ({ ...previous, [language]: modules }));
+      setSessionError(undefined);
+    } catch (error) {
+      setSessionError(error instanceof Error ? error.message : "Could not upload the module files.");
+    }
+  }, [currentModules, language]);
+
+  const dirtyFiles = new Set<string>();
+  const savedModules = savedWorkspace?.language === language ? savedWorkspace.modules : {};
+  if (savedWorkspace?.language !== language || savedWorkspace.source !== source) {
+    dirtyFiles.add(ENTRY_NAMES[language]);
+  }
+  for (const [path, text] of Object.entries(currentModules)) {
+    if (savedModules[path] !== text) dirtyFiles.add(path);
+  }
+  const workspaceDirty = dirtyFiles.size > 0 ||
+    Object.keys(savedModules).some((path) => !Object.prototype.hasOwnProperty.call(currentModules, path));
+
+  const saveWorkspace = useCallback(() => {
+    try {
+      const workspace: SourceWorkspace = { language, source, modules: { ...currentModules } };
+      const blob = new Blob([serializeWorkspace(workspace)], { type: "application/json" });
+      if (blob.size > MAX_WORKSPACE_FILE_BYTES) throw new Error("The workspace exceeds 16 MB.");
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `flow-view-${language}.fvworkspace.json`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      setSavedWorkspace(workspace);
+      setSessionError(undefined);
+    } catch (error) {
+      setSessionError(error instanceof Error ? error.message : "Could not save the workspace.");
+    }
+  }, [language, source, currentModules]);
+
+  const openWorkspace = useCallback(async (file: File) => {
+    cancelExpansion();
+    try {
+      if (file.size > MAX_WORKSPACE_FILE_BYTES) throw new Error("The workspace exceeds 16 MB.");
+      const workspace = parseWorkspace(await file.text());
+      cancelExpansion();
+      setLanguage(workspace.language);
+      setSource(workspace.source);
+      moduleRevision.current++;
+      setWorkspaceFiles((previous) => ({ ...previous, [workspace.language]: { ...workspace.modules } }));
+      setSavedWorkspace(workspace);
+      setActiveFile(ENTRY_NAMES[workspace.language]);
+      setTabs([ENTRY_NAMES[workspace.language]]);
+      setEditing(true);
+      setSessionError(undefined);
+    } catch (error) {
+      setSessionError(error instanceof Error ? error.message : "Could not open the workspace.");
+    }
+  }, [cancelExpansion]);
+
   const run = useCallback(() => {
+    let modules: Record<string, string>;
+    try {
+      modules = validateModules(language, currentModules);
+      if (Object.keys(modules).length && language !== "python") {
+        throw new Error(`${language} MODULES execution is not available yet; the files remain editable.`);
+      }
+    } catch (error) {
+      setSessionError(error instanceof Error ? error.message : "Invalid MODULES files.");
+      return;
+    }
     cancelExpansion();
     setOriginalTrace(undefined);
     setEditing(false);
     setRecordedSource(source);
+    setRecordedModules(modules);
     setSessionError(undefined);
     live.run({
       source,
+      modules,
       language,
       stdin: stdin.trim() ? stdin : undefined,
     });
-  }, [cancelExpansion, live, source, language, stdin]);
+  }, [cancelExpansion, live, source, language, stdin, currentModules]);
 
   const saveSession = useCallback(() => {
     const trace = live.exportTrace();
     if (!trace) return;
-    const blob = new Blob([serializeSession(trace, recordedSource)], { type: "application/json" });
+    const blob = new Blob([serializeSession(trace, recordedSource, recordedModules)], { type: "application/json" });
     if (blob.size > sessionFileLimit()) {
       setSessionError("This session is too large to save as a 64 MB portable file.");
       return;
@@ -203,7 +368,7 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
     link.download = `flow-view-${trace.session.id}.fvtrace.json`;
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
-  }, [live, recordedSource]);
+  }, [live, recordedSource, recordedModules]);
 
   const openSession = useCallback(async (file: File) => {
     // An in-flight rerun must not import its result while the chosen file is being parsed.
@@ -216,7 +381,15 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
       live.importTrace(saved.trace);
       setSource(saved.source);
       setRecordedSource(saved.source);
-      setLanguage(saved.trace.session.language as Language);
+      const modules = { ...saved.modules };
+      const nextLanguage = saved.trace.session.language as Language;
+      setRecordedModules(modules);
+      moduleRevision.current++;
+      setWorkspaceFiles((previous) => ({ ...previous, [nextLanguage]: modules }));
+      setSavedWorkspace({ language: nextLanguage, source: saved.source, modules });
+      setLanguage(nextLanguage);
+      setActiveFile(ENTRY_NAMES[nextLanguage]);
+      setTabs([ENTRY_NAMES[nextLanguage]]);
       setEditing(false);
       setSessionError(undefined);
       onHighlight(undefined);
@@ -249,6 +422,7 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
     try {
       const { trace, first } = await rerunExpanded(base, {
         source: recordedSource,
+        modules: recordedModules,
         language: base.session.language,
         stdin: answers.length ? `${answers.join("\n")}\n` : undefined,
         limits: base.session.limits,
@@ -272,7 +446,7 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
         setExpanding(false);
       }
     }
-  }, [originalTrace, live, recordedSource, onHighlight]);
+  }, [originalTrace, live, recordedSource, recordedModules, onHighlight]);
 
   const collapseDetail = useCallback(() => {
     if (!originalTrace) return;
@@ -293,6 +467,17 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
       ? sourceOfRun(live.store, recordedSource)
       : source.split("\n");
   }, [live.session, live.store, recordedSource, source]);
+  const tracedSources = useMemo(() => {
+    const session = live.store.getSession();
+    if (!session) return undefined;
+    const contents: Record<string, string> = { [session.entry.path]: recordedSource, ...recordedModules };
+    return Object.fromEntries(session.source_files.flatMap((item) => {
+      const text = contents[item.path];
+      if (text === undefined) return [];
+      const lines = text.split("\n");
+      return [[item.path, item.line_count > 0 ? lines.slice(0, item.line_count) : lines]];
+    })) as Record<string, string[]>;
+  }, [live.session, live.store, recordedSource, recordedModules]);
 
   const started = live.status !== "idle" && live.session !== undefined;
   const showingCode = started && !editing;
@@ -333,6 +518,18 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
             if (file) void openSession(file);
           }}
         />
+        <button type="button" onClick={saveWorkspace}>Save workspace</button>
+        <button type="button" onClick={() => workspaceInput.current?.click()}
+          disabled={live.status === "running" || live.status === "starting" || live.status === "awaiting-input"}>
+          Open workspace
+        </button>
+        <input ref={workspaceInput} type="file" hidden accept=".json,.fvworkspace"
+          aria-label="Select a Flow_View workspace"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) void openWorkspace(file);
+          }} />
         {started ? (
           <FoldControls
             store={live.store}
@@ -348,17 +545,29 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
 
       <main className="fv-main">
         <div className="fv-area is-code">
-          {showingCode ? (
-            <CodePane store={live.store} source={tracedSource} language={tracedLanguage} />
-          ) : (
-            <Editor
-              value={source}
-              language={language}
-              onChange={setSource}
-              onRun={run}
-              disabled={live.status === "running"}
-            />
-          )}
+          <WorkspacePanel language={language} modules={currentModules} active={activeFile} tabs={tabs}
+            dirty={workspaceDirty} dirtyFiles={dirtyFiles} editing={!showingCode}
+            onSelect={selectFile}
+            onCloseTab={(path) => {
+              setTabs((previous) => previous.filter((item) => item !== path));
+              if (activeFile === path) setActiveFile(ENTRY_NAMES[language]);
+            }}
+            onCreate={createFile} onRename={renameFile} onDelete={deleteFile}
+            onUpload={(files) => { void uploadFiles(files); }}>
+            {showingCode ? (
+              <CodePane store={live.store} source={tracedSource} sources={tracedSources}
+                language={tracedLanguage} />
+            ) : (
+              <Editor
+                key={`${language}:${activeFile}`}
+                value={activeFile === ENTRY_NAMES[language] ? source : currentModules[activeFile] ?? ""}
+                language={language}
+                onChange={changeFile}
+                onRun={run}
+                disabled={live.status === "running"}
+              />
+            )}
+          </WorkspacePanel>
         </div>
         <div className="fv-area is-stack">
           <StackPane store={live.store} language={tracedLanguage} />

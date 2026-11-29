@@ -46,12 +46,33 @@ used after installation, and nothing is sent anywhere.
 
 After a run finishes, choose **Save session** to download a `.fvtrace.json` file containing the
 Universal Trace and the exact source code. Choose **Open session** to load it later: the file's trace,
-structural invariants and source digest are checked before it is shown. Stepping or rewinding the saved
+structural invariants and every recorded source digest are checked before it is shown. Stepping or rewinding the saved
 trace never runs the program again, and recorded stdin answers replay without prompts. Session files
 stay on your machine; there is no account or upload service. The current browser import/export limit is
 64 MB per file; larger sessions display an explicit warning. Treat imported source as untrusted and
 never execute it unless you deliberately press **Run again**. A large file can pause the tab while
 its trace is validated and indexed (a 19 MB, 100k-step import took ~4.5 s in headless Edge on Windows).
+
+### Edit Python MODULES files
+
+The Run view has a **WORKSPACE / MODULES** explorer. Create or upload a `.py` file such as
+`MODULES/calculations.py`, edit it in a tab, and import it from the main program:
+
+```python
+from MODULES.calculations import square
+print(square(5))
+```
+
+Each run writes the files into a fresh temporary workspace and traces calls, lines, locals and
+exceptions in the module under its own source path. Nested packages, imports between modules and
+ordinary Python standard-library imports work without uploading standard-library files. Files must
+have safe relative `MODULES/` paths: at most 32 files, 256 KB each, 1 MB total. Missing/invalid
+imports are reported by the running program. **Save workspace / Open workspace** use an editable
+`.fvworkspace.json` file; they are distinct from **Save session / Open session**, which preserve a
+recorded, non-executing trace and verify the SHA-256 of every bundled source before replay. The
+browser does not autosave unsaved edits; use Save workspace before closing the tab. Other languages'
+MODULES files can be edited, but multi-file execution for JavaScript, C, C++ and Java is **not yet
+available**; their existing single-file tracing is unchanged. No packages are installed automatically.
 
 ### Inspect a folded loop
 
@@ -82,7 +103,9 @@ pnpm test
 For the optional real-browser responsive gate, start `flow-view --no-browser` and run
 `python scripts/verify-layout.py http://127.0.0.1:7474` with Python Playwright and Edge available.
 It exercises all five adapters at five viewport sizes, deep stacks, input, fold expansion, saved
-sessions and the Examples view. Pane scrolling is intentional on short desktop screens.
+sessions and the Examples view. Pane scrolling is intentional on short desktop screens. With the same
+local server running, `python scripts/verify-workspace.py http://127.0.0.1:7474` checks Python
+MODULES editing, imports, source navigation, reverse replay, save/reopen and invalid paths in Edge.
 
 The development extra includes the HTTP client needed by recent Starlette TestClient releases. See
 `PROJECT_AUDIT.md` for measured gates.

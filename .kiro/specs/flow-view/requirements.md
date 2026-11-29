@@ -37,7 +37,7 @@ Two groups, served by two deployment profiles (§4):
 | Persistence | Minimal local save of source + session; no accounts |
 | Concurrency visualization | Deferred (post-launch) |
 | Graphical program output (matplotlib, turtle) | Deferred (post-launch) |
-| Multi-file projects | Deferred (post-launch) |
+| Multi-file projects | Prioritized 2026-11-29: user-managed MODULES workspace, with language-by-language execution and trace gates |
 | Public internet-facing instance | Out of scope — localhost/LAN only |
 
 ## 4. Deployment profiles
@@ -193,6 +193,9 @@ Both profiles share one UI, one set of renderers, and one trace format. Only the
 
 ## 7. Out of scope for v1
 
-Threads, async/await and event-loop visualization · rendered graphical output · multi-file and
-multi-module projects · package installation on the user's behalf · editing state mid-run ·
+Threads, async/await and event-loop visualization · rendered graphical output ·
+package installation on the user's behalf · editing state mid-run ·
 accounts, cloud sync, public sharing · a hosted public instance · languages beyond the five listed.
+
+Multi-file MODULES work was moved into the active roadmap by the 2026-11-29 user priority; it is
+not complete until every language claimed as supported passes its own import and source-tracing gate.

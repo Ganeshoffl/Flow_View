@@ -389,6 +389,8 @@ select {
 
 .fv-frame-meta {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   gap: 10px;
   font-size: 12px;
   margin-top: 2px;
@@ -1424,4 +1426,147 @@ select {
 /* The active line already carries its own emphasis; tokens must not fight it for attention. */
 .fv-code-line.is-active .fv-code-text span {
   filter: brightness(1.12);
+}
+
+/* A compact source explorer beside the existing editor and trace pane. */
+.fv-workspace {
+  display: grid;
+  grid-template-columns: minmax(125px, 146px) minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  gap: 6px;
+}
+
+.fv-workspace-tree,
+.fv-workspace-content {
+  min-width: 0;
+  min-height: 0;
+}
+
+.fv-workspace-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px;
+  overflow: auto;
+  background: var(--fv-surface);
+  border: 1px solid var(--fv-border);
+  border-radius: 8px;
+  font-size: 11px;
+}
+
+.fv-workspace-heading,
+.fv-workspace-folder {
+  color: var(--fv-muted);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.fv-workspace-folder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.fv-workspace-tree button,
+.fv-workspace-upload,
+.fv-workspace-tab button {
+  font-size: 11px;
+  padding: 2px 5px;
+}
+
+.fv-workspace-folder strong {
+  flex: 1;
+}
+
+.fv-workspace-upload {
+  position: relative;
+  border: 1px solid var(--fv-border);
+  border-radius: 6px;
+  background: var(--fv-surface-2);
+  color: var(--fv-text);
+  cursor: pointer;
+}
+
+.fv-workspace-upload:focus-within {
+  outline: 2px solid var(--fv-accent);
+}
+
+.fv-workspace-upload input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.fv-workspace-files {
+  display: grid;
+  gap: 4px;
+}
+
+.fv-workspace-file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 22px 22px;
+  gap: 2px;
+}
+
+.fv-workspace-file > button:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.fv-workspace-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fv-workspace-tabs {
+  display: flex;
+  flex: none;
+  gap: 3px;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.fv-workspace-tab {
+  display: flex;
+  flex: none;
+  border: 1px solid var(--fv-border);
+  border-radius: 6px;
+}
+
+.fv-workspace-tab button {
+  border: 0;
+}
+
+.fv-workspace-tab button[aria-selected="true"] {
+  background: var(--fv-accent-dim);
+}
+
+.fv-workspace-view {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.fv-workspace-view > .fv-pane {
+  height: 100%;
+}
+
+@media (max-width: 860px) {
+  .fv-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(280px, 1fr);
+  }
+
+  .fv-workspace-tree {
+    max-height: 140px;
+  }
 }

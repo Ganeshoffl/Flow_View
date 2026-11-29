@@ -22,30 +22,41 @@ import { highlightLines } from "./highlight.js";
 export interface CodePaneProps {
   readonly store: TraceStore;
   readonly source: readonly string[];
+  /** Additional user files, keyed by the trace header's relative source path. */
+  readonly sources?: Readonly<Record<string, readonly string[]>>;
   readonly language: Language;
   /** Called when a line is clicked, so a parent can seek. */
   readonly onSelectLine?: (line: number) => void;
 }
 
-export function CodePane({ store, source, language, onSelectLine }: CodePaneProps) {
+export function CodePane({ store, source, sources, language, onSelectLine }: CodePaneProps) {
   const version = useTraceVersion(store);
   const location = currentLocation(store.state);
+  const path = location?.path ?? store.getSession()?.entry.path ?? "";
+  const displayedSource = sources ? (sources[path] ?? []) : source;
   const activeLine = location?.line;
   const activeRef = useRef<HTMLDivElement | null>(null);
 
   // Source-line history is indexed during trace ingestion, so rendering any playhead
   // touches only the lines in the source rather than every prior event.
-  const lines = useMemo(() => store.lineHistoryAt(), [store, version]);
+  const lines = useMemo(() => store.lineHistoryAt(store.position, path), [store, version, path]);
 
   useEffect(() => {
-    activeRef.current?.scrollIntoView({ block: "nearest" });
-  }, [activeLine]);
+    const line = activeRef.current;
+    const scroller = line?.closest<HTMLElement>(".fv-code-body");
+    if (!line || !scroller) return;
+    const target = line.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    // scrollIntoView also moves the parent grid on short screens, hiding the file explorer/title.
+    if (target.top < viewport.top) scroller.scrollTop -= viewport.top - target.top;
+    else if (target.bottom > viewport.bottom) scroller.scrollTop += target.bottom - viewport.bottom;
+  }, [activeLine, path]);
 
   // Tokens per line. Depends only on the text and the language, not on the playhead, so stepping
   // through a program does not reparse it.
   const highlighted = useMemo(
-    () => highlightLines(source.join("\n"), language),
-    [source, language],
+    () => highlightLines(displayedSource.join("\n"), language),
+    [displayedSource, language],
   );
 
   const maxVisits = Math.max(1, ...[...lines.values()].map((l) => l.visits));
@@ -53,11 +64,13 @@ export function CodePane({ store, source, language, onSelectLine }: CodePaneProp
   return (
     <div className="fv-pane fv-code">
       <div className="fv-pane-title">
-        <span>{location?.path ?? "source"}</span>
+        <span>{path || "source"}</span>
         <span className="fv-muted">{language}</span>
       </div>
       <div className="fv-code-body">
-        {source.map((text, index) => {
+        {sources && displayedSource.length === 0 ?
+          <p className="fv-empty">Source for {path} was not included in this session.</p> : null}
+        {displayedSource.map((text, index) => {
           const line = index + 1;
           const info = lines.get(line);
           const isActive = line === activeLine;

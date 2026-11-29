@@ -54,6 +54,11 @@ __all__ = ["Tracer", "TracerOptions", "run_path", "run_source"]
 
 ADAPTER_VERSION = "0.1.0"
 
+
+def _source_key(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
 #: How far out to look for a finalizer above the current frame.
 #:
 #: The search stops at the first frame the tracer already follows, so in practice it walks one or two
@@ -225,6 +230,8 @@ class Tracer:
         path: str,
         emitter: Emitter,
         options: TracerOptions | None = None,
+        *,
+        module_sources: dict[str, str] | None = None,
     ) -> None:
         self.source = source
         self.path = os.path.abspath(path)
@@ -236,6 +243,15 @@ class Tracer:
         self.emitter = emitter
         self.options = options or TracerOptions()
         self.analysis: SourceAnalysis = analyze(self.path, source)
+        self._sources = {_source_key(self.path): source}
+        self._paths = {_source_key(self.path): self.display_path}
+        self._analyses = {_source_key(self.path): self.analysis}
+        for relative, text in (module_sources or {}).items():
+            full = os.path.abspath(os.path.join(os.path.dirname(self.path), relative))
+            key = _source_key(full)
+            self._sources[key] = text
+            self._paths[key] = relative.replace("\\", "/")
+            self._analyses[key] = analyze(full, text)
 
         self._root_code: Any = None
         self._registry = Registry(on_new=self._announce)
@@ -278,11 +294,16 @@ class Tracer:
 
     def _is_user_file(self, filename: str) -> bool:
         try:
-            return os.path.normcase(os.path.abspath(filename)) == os.path.normcase(
-                os.path.abspath(self.path)
-            )
+            key = _source_key(filename)
+            return key == _source_key(self.path) or key in getattr(self, "_sources", {})
         except Exception:
             return False
+
+    def _display_for(self, filename: str) -> str:
+        return self._paths.get(_source_key(filename), os.path.basename(filename))
+
+    def _analysis_for(self, filename: str) -> SourceAnalysis:
+        return self._analyses[_source_key(filename)]
 
     def _metric(self, name: str, delta: int = 1) -> None:
         if self._metrics_enabled:
@@ -729,7 +750,7 @@ class Tracer:
         if caller is not None:
             payload["caller"] = caller
         if kind == "user":
-            payload["path"] = self.display_path
+            payload["path"] = self._display_for(frame.f_code.co_filename)
         self.emitter.emit("frame_push", payload)
         self._metric("call")
 
@@ -743,10 +764,12 @@ class Tracer:
             return
 
         line = frame.f_lineno
+        path = self._display_for(frame.f_code.co_filename)
+        analysis = self._analysis_for(frame.f_code.co_filename) if state.kind == "user" else self.analysis
         self.emitter.check_budget()
 
         # Running again while an exception is in flight means a handler caught it.
-        self._note_handled(state, line)
+        self._note_handled(state, line, path)
 
         self._resolve_branch(state, line)
         self._close_escaped_loops(state, line)
@@ -757,10 +780,10 @@ class Tracer:
         # arrived at would show `total` changing while the `for` header is highlighted.
         state.previous_line = state.pending_line or line
         state.pending_line = line
-        info = self.analysis.at(line)
+        info = analysis.at(line)
 
         self.emitter.emit(
-            "step_line", {"frame": state.frame_id, "line": line, "path": self.display_path}
+            "step_line", {"frame": state.frame_id, "line": line, "path": path}
         )
 
         fresh = self._diff_locals(frame, state)
@@ -768,7 +791,7 @@ class Tracer:
         # The heap is only read when the line could have changed it, which is the saving the
         # benchmark identified as the cheapest and largest available. Newly bound objects are read
         # regardless, since construction is not mutation.
-        previous_info = self.analysis.at(state.previous_line)
+        previous_info = analysis.at(state.previous_line)
         roots = list(fresh)
         if previous_info is None or previous_info.may_mutate:
             roots.extend(self._roots_for(frame, previous_info))
@@ -809,7 +832,7 @@ class Tracer:
         if not self._unwinding and state.kind != "library":
             state.previous_line = state.pending_line
             fresh = self._diff_locals(frame, state)
-            last = self.analysis.at(state.pending_line)
+            last = self._analysis_for(frame.f_code.co_filename).at(state.pending_line)
             roots = list(fresh)
             if last is None or last.may_mutate:
                 roots.extend(self._roots_for(frame, last))
@@ -896,12 +919,12 @@ class Tracer:
                 "type": exc_type.__name__,
                 "message": str(exc_value),
                 "line": frame.f_lineno,
-                "path": self.display_path,
+                "path": self._display_for(frame.f_code.co_filename),
                 "frame": state.frame_id,
             },
         )
 
-    def _note_handled(self, state: _FrameState, line: int) -> None:
+    def _note_handled(self, state: _FrameState, line: int, path: str) -> None:
         """Record that a propagating exception was caught here.
 
         A line event while an exception is in flight means the program is running again, which in
@@ -918,7 +941,7 @@ class Tracer:
             {
                 "frame": state.frame_id,
                 "line": line,
-                "path": self.display_path,
+                "path": path,
                 "handler_line": line,
             },
         )
@@ -929,21 +952,23 @@ class Tracer:
         import hashlib
         from datetime import datetime, timezone
 
-        digest = hashlib.sha256(self.source.encode("utf-8")).hexdigest()
+        files = [
+            {
+                "path": self._paths[key],
+                "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "line_count": self._analyses[key].line_count(),
+            }
+            for key, text in sorted(self._sources.items(), key=lambda item: self._paths[item[0]])
+        ]
+        files.sort(key=lambda item: (item["path"] != self.display_path, item["path"]))
         return {
             "id": self.options.session_id,
             "language": "python",
             "language_version": ".".join(str(part) for part in sys.version_info[:3]),
             "adapter_version": ADAPTER_VERSION,
             "profile": "full",
-            "source_files": [
-                {
-                    "path": os.path.basename(self.path),
-                    "sha256": digest,
-                    "line_count": self.analysis.line_count(),
-                }
-            ],
-            "entry": {"path": os.path.basename(self.path), "line": 1},
+            "source_files": files,
+            "entry": {"path": self.display_path, "line": 1},
             "limits": self.emitter.limits.as_dict(),
             "started_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
@@ -1042,7 +1067,7 @@ class Tracer:
         stack = [
             {
                 "func": entry.name,
-                "path": os.path.basename(entry.filename or self.path),
+                "path": self._display_for(entry.filename or self.path),
                 "line": entry.lineno or 0,
             }
             for entry in entries

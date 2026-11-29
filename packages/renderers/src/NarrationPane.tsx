@@ -56,7 +56,8 @@ export function NarrationPane({ store, language, history = 40 }: NarrationPanePr
   );
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "nearest" });
+    const scroller = endRef.current?.closest<HTMLElement>(".fv-pane-body");
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
   }, [version]);
 
   return (

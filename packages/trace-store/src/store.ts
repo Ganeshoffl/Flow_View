@@ -82,6 +82,13 @@ export interface LineHistory {
   readonly branch?: { expr: string; outcome: "taken" | "not_taken" };
 }
 
+interface SourceLineIndex {
+  readonly first: Map<number, number>;
+  readonly steps: Map<number, number[]>;
+  readonly branchPositions: Map<number, number[]>;
+  readonly branches: Map<number, NonNullable<LineHistory["branch"]>[]>;
+}
+
 export class TraceStore {
   readonly state: TraceState = createState();
 
@@ -94,11 +101,9 @@ export class TraceStore {
   private cursor = 0;
   /** Event index of each step ordinal, so a seek by step is a lookup rather than a scan. */
   private readonly stepStarts: number[] = [];
-  /** Source-line history indexed once at ingest, not rescanned at every render. */
-  private readonly firstLineEvent = new Map<number, number>();
-  private readonly lineSteps = new Map<number, number[]>();
-  private readonly lineBranchPositions = new Map<number, number[]>();
-  private readonly lineBranches = new Map<number, NonNullable<LineHistory["branch"]>[]>();
+  /** Source-line history indexed by file and line; module line 2 is not entry line 2. */
+  private readonly sourceLines = new Map<string, SourceLineIndex>();
+  private readonly framePaths = new Map<number, string>();
   private session: Session | undefined;
   private readonly listeners = new Set<() => void>();
   private readonly checkSchema: boolean;
@@ -192,21 +197,32 @@ export class TraceStore {
     for (const event of events) {
       const index = this.events.length;
       this.events.push(event);
+      if (event.t === "frame_push" && event.frame !== undefined) {
+        this.framePaths.set(event.frame, event.path ?? this.session?.entry.path ?? "");
+      }
       if (event.line !== undefined && event.line > 0) {
-        if (!this.firstLineEvent.has(event.line)) this.firstLineEvent.set(event.line, index);
+        const path = event.path ?? (event.frame === undefined ? undefined : this.framePaths.get(event.frame))
+          ?? this.session?.entry.path ?? "";
+        let lines = this.sourceLines.get(path);
+        if (!lines) {
+          lines = { first: new Map(), steps: new Map(), branchPositions: new Map(), branches: new Map() };
+          this.sourceLines.set(path, lines);
+        }
+        if (!lines.first.has(event.line)) lines.first.set(event.line, index);
         if (event.t === "step_line") {
-          const visits = this.lineSteps.get(event.line) ?? [];
+          const visits = lines.steps.get(event.line) ?? [];
           visits.push(index);
-          this.lineSteps.set(event.line, visits);
+          lines.steps.set(event.line, visits);
         } else if (event.t === "branch") {
-          const positions = this.lineBranchPositions.get(event.line) ?? [];
-          const branches = this.lineBranches.get(event.line) ?? [];
+          const positions = lines.branchPositions.get(event.line) ?? [];
+          const branches = lines.branches.get(event.line) ?? [];
           positions.push(index);
           branches.push({ expr: event.expr, outcome: event.outcome });
-          this.lineBranchPositions.set(event.line, positions);
-          this.lineBranches.set(event.line, branches);
+          lines.branchPositions.set(event.line, positions);
+          lines.branches.set(event.line, branches);
         }
       }
+      if (event.t === "frame_pop" && event.frame !== undefined) this.framePaths.delete(event.frame);
       if (event.step !== undefined) {
         while (this.stepStarts.length <= event.step) this.stepStarts.push(index);
       }
@@ -220,10 +236,8 @@ export class TraceStore {
     this.undo.length = 0;
     this.keyframeInverses.clear();
     this.stepStarts.length = 0;
-    this.firstLineEvent.clear();
-    this.lineSteps.clear();
-    this.lineBranchPositions.clear();
-    this.lineBranches.clear();
+    this.sourceLines.clear();
+    this.framePaths.clear();
     this.cursor = 0;
     this.complete = false;
     this.session = undefined;
@@ -275,15 +289,17 @@ export class TraceStore {
     return this.events;
   }
 
-  /** Executed line counts and latest branch as of one event boundary; independent of trace length. */
-  lineHistoryAt(position = this.cursor): Map<number, LineHistory> {
+  /** Executed-line counts and branch history for one file at an event boundary. */
+  lineHistoryAt(position = this.cursor, path = this.session?.entry.path ?? this.sourceLines.keys().next().value ?? ""): Map<number, LineHistory> {
     const target = Math.max(0, Math.min(position, this.events.length));
     const lines = new Map<number, LineHistory>();
-    for (const [line, first] of this.firstLineEvent) {
+    const index = this.sourceLines.get(path);
+    if (!index) return lines;
+    for (const [line, first] of index.first) {
       if (first >= target) continue;
-      const visits = this.countBefore(this.lineSteps.get(line) ?? [], target);
-      const branchAt = this.countBefore(this.lineBranchPositions.get(line) ?? [], target);
-      const branch = branchAt > 0 ? this.lineBranches.get(line)?.[branchAt - 1] : undefined;
+      const visits = this.countBefore(index.steps.get(line) ?? [], target);
+      const branchAt = this.countBefore(index.branchPositions.get(line) ?? [], target);
+      const branch = branchAt > 0 ? index.branches.get(line)?.[branchAt - 1] : undefined;
       lines.set(line, branch ? { visits, branch } : { visits });
     }
     return lines;

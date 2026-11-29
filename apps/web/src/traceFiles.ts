@@ -2,6 +2,7 @@
  * header intentionally holds only a digest, and importing a trace must verify that the bundled source
  * really is what the adapter traced before it can be highlighted beside recorded steps. */
 import { SCHEMA_ID, type Trace } from "@flow-view/trace-schema";
+import { validateModules } from "./workspace.js";
 
 const FORMAT = "flow_view/session@1";
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
@@ -9,6 +10,7 @@ const MAX_FILE_BYTES = 64 * 1024 * 1024;
 export interface SavedSession {
   readonly format: typeof FORMAT;
   readonly source: string;
+  readonly modules?: Readonly<Record<string, string>>;
   readonly trace: Trace;
 }
 
@@ -52,15 +54,38 @@ export async function parseSavedSession(text: string): Promise<SavedSession> {
   if (!coherence.valid) {
     throw new Error(`Inconsistent trace: ${coherence.errors[0]?.message ?? "unknown error"}`);
   }
-  const sourceFile = trace.session.source_files[0];
-  if (!sourceFile || (await sourceDigest(file.source)) !== sourceFile.sha256) {
-    throw new Error("The saved source does not match the source recorded in the trace.");
+  const modules = file.modules === undefined ? {} : validateModules(trace.session.language, file.modules);
+  const sources = new Map<string, string>([[trace.session.entry.path, file.source], ...Object.entries(modules)]);
+  if (sources.size !== Object.keys(modules).length + 1) {
+    throw new Error("The entry source cannot also be a MODULES file.");
   }
-  return { format: FORMAT, source: file.source, trace };
+  const recorded = new Set<string>();
+  for (const sourceFile of trace.session.source_files) {
+    if (!sources.has(sourceFile.path)) {
+      throw new Error(`The session does not include every recorded source file: ${sourceFile.path}.`);
+    }
+    if (recorded.has(sourceFile.path)) {
+      throw new Error(`Duplicate recorded source file: ${sourceFile.path}.`);
+    }
+    recorded.add(sourceFile.path);
+    if ((await sourceDigest(sources.get(sourceFile.path)!)) !== sourceFile.sha256) {
+      throw new Error(`The saved source does not match ${sourceFile.path} in the trace.`);
+    }
+  }
+  if (!recorded.has(trace.session.entry.path)) {
+    throw new Error("The trace does not list its entry source file.");
+  }
+  if (recorded.size !== sources.size) {
+    throw new Error("The session contains module files absent from the recorded trace.");
+  }
+  return { format: FORMAT, source: file.source, modules, trace };
 }
 
-export function serializeSession(trace: Trace, source: string): string {
-  return JSON.stringify({ format: FORMAT, source, trace } satisfies SavedSession);
+export function serializeSession(trace: Trace, source: string,
+  modules: Readonly<Record<string, string>> = {}): string {
+  const saved: SavedSession = { format: FORMAT, source,
+    modules: validateModules(trace.session.language, modules), trace };
+  return JSON.stringify(saved);
 }
 
 export function sessionFileLimit(): number {

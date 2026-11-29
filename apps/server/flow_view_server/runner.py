@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
 from .windows_job import WindowsJob
+from .workspace import validate_workspace, write_workspace
 
 __all__ = ["RunLimits", "RunRequest", "Runner", "platform_guards"]
 
@@ -171,6 +172,7 @@ def _python_adapter(workdir: str, limits: "RunLimits") -> Adapter:
                 "--expand-region",
                 "--expand-from-iter",
                 "--expand-to-iter",
+                "--modules-dir",
             }
         ),
         env={
@@ -325,6 +327,7 @@ class RunRequest:
     limits: RunLimits = field(default_factory=RunLimits)
     complete_heap: bool = False
     expand: tuple[int, int, int] | None = None  # region, first iteration, last iteration
+    modules: dict[str, str] = field(default_factory=dict)
 
 
 def platform_guards() -> dict[str, bool]:
@@ -422,12 +425,22 @@ class Runner:
     async def start(self) -> None:
         if self.request.expand is not None and self.request.language not in {"python", "javascript"}:
             raise ValueError(f"{self.request.language} cannot expand collapsed loops yet.")
+        modules = validate_workspace(self.request.language, self.request.modules)
+        if modules and self.request.language != "python":
+            raise ValueError(f"{self.request.language} workspace execution is not available yet.")
         self._workdir = tempfile.mkdtemp(prefix="flow_view_run_")
         limits = self.request.limits
         adapter = adapter_for(self.request.language, self._workdir, limits)
 
         source_path = Path(self._workdir) / adapter.source_name
         source_path.write_text(self.request.source, encoding="utf-8")
+        if modules:
+            try:
+                write_workspace(Path(self._workdir), modules)
+            except (OSError, ValueError):
+                shutil.rmtree(self._workdir, ignore_errors=True)
+                self._workdir = None
+                raise
 
         command = [*adapter.launcher, str(adapter.script), "--source", str(source_path)]
         # Only the flags this adapter understands. Sending one it does not leaves the ceiling unenforced
@@ -442,6 +455,7 @@ class Runner:
             ("--expand-region", str(self.request.expand[0]) if self.request.expand else "skip"),
             ("--expand-from-iter", str(self.request.expand[1]) if self.request.expand else "skip"),
             ("--expand-to-iter", str(self.request.expand[2]) if self.request.expand else "skip"),
+            ("--modules-dir", str(source_path.parent / "MODULES") if modules else "skip"),
         ]
         for flag, value in optional:
             if flag not in adapter.accepts:

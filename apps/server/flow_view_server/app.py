@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .capabilities import capabilities, language_support
 from .runner import RunLimits, RunRequest, Runner
+from .workspace import validate_workspace
 
 log = logging.getLogger("flow_view")
 
@@ -234,6 +235,14 @@ async def _start_run(websocket: WebSocket, session: Session, message: dict[str, 
             return
         expand = (values[0], values[1], values[2])
 
+    try:
+        modules = validate_workspace(language, message.get("modules"))
+        if modules and language != "python":
+            raise ValueError(f"{language} workspace execution is not available yet.")
+    except ValueError as error:
+        await websocket.send_json({"type": "error", "message": str(error)})
+        return
+
     limits_in = message.get("limits") or {}
     limits = RunLimits(
         max_steps=int(limits_in.get("max_steps", 200_000)),
@@ -250,6 +259,7 @@ async def _start_run(websocket: WebSocket, session: Session, message: dict[str, 
         limits=limits,
         complete_heap=bool(message.get("complete_heap", False)),
         expand=expand,
+        modules=modules,
     )
 
     runner = Runner(request)

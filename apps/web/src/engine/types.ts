@@ -35,6 +35,8 @@ export interface Capabilities {
 export interface RunOptions {
   readonly source: string;
   readonly language: string;
+  /** Validated relative MODULES paths and their in-memory source text. */
+  readonly modules?: Readonly<Record<string, string>>;
   /** Input supplied up front, producing a trace that replays with no human involved. */
   readonly stdin?: string;
   readonly limits?: {

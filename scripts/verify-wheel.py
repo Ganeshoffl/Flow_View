@@ -94,6 +94,38 @@ with TestClient(create_app()) as client:
         assert "".join(event["text"] for event in expanded if event["t"] == "stdout") == "7140\n"
         print(f"Installed wheel: {language} selective expansion passed")
 
+with TestClient(create_app()) as client:
+    session = client.post("/api/session").json()
+    with client.websocket_connect(f"/api/session/{session['id']}/ws") as socket:
+        socket.send_json({
+            "type": "run", "language": "python",
+            "source": "from MODULES.calculations import square\nprint(square(5))\n",
+            "modules": {"MODULES/calculations.py": "def square(n):\n    return n * n\n"},
+        })
+        header, events = None, []
+        for _ in range(4000):
+            message = socket.receive_json()
+            if message["type"] == "session":
+                header = message
+            elif message["type"] == "events":
+                events.extend(message["events"])
+            elif message["type"] == "error":
+                raise AssertionError(message)
+            elif message["type"] == "complete":
+                break
+        else:
+            raise AssertionError("Python MODULES run never completed")
+    assert header is not None
+    trace = {"schema": header["schema"], "session": header["session"], "events": events}
+    assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+    assert {item["path"] for item in header["session"]["source_files"]} == {
+        "main.py", "MODULES/calculations.py"
+    }
+    assert any(event["t"] == "step_line" and event["path"] == "MODULES/calculations.py"
+               for event in events)
+    assert "".join(event["text"] for event in events if event["t"] == "stdout") == "25\n"
+    print("Installed wheel: Python MODULES import and source-aware tracing passed")
+
 assert c_adapter_cli() == site / "flow_view_native" / "cli.py"
 if shutil.which("gcc") and shutil.which("gdb"):
     with TestClient(create_app()) as client:

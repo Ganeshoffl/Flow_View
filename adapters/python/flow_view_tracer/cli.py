@@ -65,6 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expand-region", type=int)
     parser.add_argument("--expand-from-iter", type=int)
     parser.add_argument("--expand-to-iter", type=int)
+    parser.add_argument("--modules-dir", help="MODULES directory beside the entry source")
     parser.add_argument("--allow-network", action="store_true")
     parser.add_argument("--allow-subprocesses", action="store_true")
     parser.add_argument("--no-filesystem-guard", action="store_true")
@@ -92,6 +93,24 @@ def main(argv: list[str] | None = None) -> int:
     from flow_view_tracer import collapse as collapse_module  # noqa: PLC0415
 
     workdir = str(source_path.parent.resolve())
+    module_sources: dict[str, str] = {}
+    if args.modules_dir:
+        modules_dir = Path(args.modules_dir)
+        if (modules_dir.is_symlink() or modules_dir.resolve() != (source_path.parent / "MODULES").resolve()
+                or not modules_dir.resolve().is_relative_to(source_path.parent.resolve())):
+            parser.error("--modules-dir must be MODULES beside the entry source")
+        paths = sorted(modules_dir.rglob("*.py"))
+        if len(paths) > 32:
+            parser.error("MODULES contains too many Python source files")
+        for path in paths:
+            if path.is_symlink() or not path.resolve().is_relative_to(modules_dir.resolve()):
+                parser.error("MODULES contains a source outside its directory")
+            text = path.read_text(encoding="utf-8")
+            if len(text.encode("utf-8")) > 256 * 1024:
+                parser.error("MODULES file exceeds the source limit")
+            module_sources[path.relative_to(source_path.parent).as_posix()] = text
+        # -I excludes cwd, so only this explicitly materialized workspace is importable.
+        sys.path.insert(0, workdir)
     guards = apply_guards(
         workdir,
         network=not args.allow_network,
@@ -147,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
 
         collapser = LoopCollapser(**collapse)
     emitter = Emitter(events_out, limits=limits, collapser=collapser)
-    tracer = Tracer(source, str(source_path), emitter, options)
+    tracer = Tracer(source, str(source_path), emitter, options, module_sources=module_sources)
 
     header = tracer.session_header()
     header["guards_active"] = guards.as_list()

@@ -62,6 +62,15 @@ describe.each([
     const missingIteration: Trace = { ...expanded, events: expanded.events.filter((event) =>
       !(event.t === "loop_iter" && event.region === select.region && event.i === select.from_iter)) };
     expect(() => verifyExpansion(original, missingIteration, select)).toThrow(/not recorded exactly once/);
+    const module = { path: "MODULES/helper.py", sha256: "a".repeat(64), line_count: 1 };
+    const withModule: Trace = { ...original, session: { ...original.session,
+      source_files: [...original.session.source_files, module],
+    } };
+    expect(() => verifyExpansion(withModule, expanded, select)).toThrow(/every recorded source/);
+    const changedModule: Trace = { ...expanded, session: { ...expanded.session,
+      source_files: [...expanded.session.source_files, { ...module, sha256: "b".repeat(64) }],
+    } };
+    expect(() => verifyExpansion(withModule, changedModule, select)).toThrow(/every recorded source/);
     expect(original.events.find((event) => event.t === "collapse")).toEqual(fold);
   });
 });

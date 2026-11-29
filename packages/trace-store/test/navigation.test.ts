@@ -97,6 +97,26 @@ describe("indexed source-line history", () => {
     return expected;
   };
 
+  it("keeps identical line numbers in different user files separate", () => {
+    const store = new TraceStore({ checkSchema: false });
+    store.setSession({ ...load("recursion").getSession()!, entry: { path: "main.py", line: 1 } });
+    store.append([
+      { seq: 0, t: "run_start" },
+      { seq: 1, t: "frame_push", frame: 1, func: "main", path: "main.py", line: 1 },
+      { seq: 2, t: "step_line", frame: 1, line: 2, path: "main.py", step: 0 },
+      { seq: 3, t: "frame_push", frame: 2, func: "helper", path: "MODULES/helper.py", line: 1 },
+      { seq: 4, t: "step_line", frame: 2, line: 2, path: "MODULES/helper.py", step: 1 },
+      { seq: 5, t: "branch", frame: 2, line: 2, expr: "n > 0", outcome: "taken" },
+    ] as TraceEvent[]);
+    expect(store.lineHistoryAt(6, "main.py").get(2)).toEqual({ visits: 1 });
+    expect(store.lineHistoryAt(6, "MODULES/helper.py").get(2)).toEqual({
+      visits: 1, branch: { expr: "n > 0", outcome: "taken" },
+    });
+    expect(store.lineHistoryAt(4, "MODULES/helper.py").get(2)).toBeUndefined();
+    store.clear();
+    expect(store.lineHistoryAt(6, "MODULES/helper.py")).toEqual(new Map());
+  });
+
   it("matches sequential scanning after streaming, backward seeks, clear and reload", () => {
     const trace = JSON.parse(readFileSync(join(FIXTURES, "bubble-sort.json"), "utf8")) as Trace;
     const store = new TraceStore();

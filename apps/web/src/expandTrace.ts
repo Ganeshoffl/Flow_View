@@ -37,9 +37,12 @@ function terminal(trace: Trace): string {
 
 /** Returns the first selected loop event's index only when re-execution preserved the run. */
 export function verifyExpansion(original: Trace, expanded: Trace, selected: FoldSelection): number {
+  const sources = (trace: Trace) => JSON.stringify(trace.session.source_files
+    .map(({ path, sha256 }) => ({ path, sha256 }))
+    .sort((a, b) => a.path.localeCompare(b.path)));
   if (original.schema !== expanded.schema || original.session.language !== expanded.session.language ||
-      original.session.source_files[0]?.sha256 !== expanded.session.source_files[0]?.sha256) {
-    throw new Error("The expanded run does not match the recorded source or language.");
+      sources(original) !== sources(expanded)) {
+    throw new Error("The expanded run does not match every recorded source file or its language.");
   }
   const seen = new Map<number, number>();
   let first = -1;
