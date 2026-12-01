@@ -79,7 +79,8 @@ def main(argv: list[str] | None = None) -> int:
 
     source_path = Path(args.source)
     try:
-        source = source_path.read_text(encoding="utf-8")
+        with source_path.open("r", encoding="utf-8", newline="") as handle:
+            source = handle.read()
     except OSError as error:
         print(json.dumps({"seq": 0, "t": "note", "level": "warn", "text": str(error)}))
         return 2
@@ -105,7 +106,8 @@ def main(argv: list[str] | None = None) -> int:
         for path in paths:
             if path.is_symlink() or not path.resolve().is_relative_to(modules_dir.resolve()):
                 parser.error("MODULES contains a source outside its directory")
-            text = path.read_text(encoding="utf-8")
+            with path.open("r", encoding="utf-8", newline="") as handle:
+                text = handle.read()
             if len(text.encode("utf-8")) > 256 * 1024:
                 parser.error("MODULES file exceeds the source limit")
             module_sources[path.relative_to(source_path.parent).as_posix()] = text

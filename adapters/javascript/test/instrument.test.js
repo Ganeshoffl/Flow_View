@@ -114,6 +114,32 @@ describe("jumps", () => {
   });
 });
 
+describe("ES module declarations", () => {
+  it("traces exported function bodies and imported bindings without shifting lines", () => {
+    const source = [
+      "import {square} from './calcs.js';",
+      "export function answer(n) {",
+      "  return square(n);",
+      "}",
+      "export const value = answer(5);",
+    ].join("\n");
+    const out = lines(source);
+    expect(out).toHaveLength(5);
+    expect(out[0]).toContain('"square":square');
+    expect(out[1]).toContain('enter("answer"');
+    expect(out[2]).toContain("returned(");
+    expect(out[4]).toContain('"value":value');
+  });
+
+  it("assigns non-overlapping region ids across separately instrumented files", () => {
+    const main = instrument("for (let i=0;i<2;i++) { i; }", { regionStart: 0 });
+    const helper = instrument("export function run() { for (let n=0;n<2;n++) { n; } }",
+      { regionStart: main.nextRegion });
+    expect(main.code).toContain("loopEnter(0,");
+    expect(helper.code).toContain("loopEnter(1,");
+  });
+});
+
 describe("parse failures", () => {
   it("reports the problem rather than crashing", () => {
     expect(() => instrument("let = ;", { path: "main.js" })).toThrow();

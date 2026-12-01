@@ -60,6 +60,7 @@ function parseArgs(argv) {
     else if (flag === "--expand-region") args.expandRegion = Number(next());
     else if (flag === "--expand-from-iter") args.expandFrom = Number(next());
     else if (flag === "--expand-to-iter") args.expandTo = Number(next());
+    else if (flag === "--modules-dir") { args.modulesDir = next(); args.hasModulesDir = true; }
     // Accepted and ignored, on purpose. The server sends the same flags to every adapter, and a memory
     // ceiling for JavaScript is V8's business — it is applied by the caller as `--max-old-space-size`
     // before this script ever runs, so there is nothing to do with the number here.
@@ -77,6 +78,10 @@ function parseArgs(argv) {
 
 async function main(argv) {
   const args = parseArgs(argv);
+  if (args.hasModulesDir && !args.modulesDir) {
+    process.stderr.write("--modules-dir requires a MODULES directory.\n");
+    return 2;
+  }
   const selection = [args.expandRegion, args.expandFrom, args.expandTo];
   if (selection.some((part) => part !== null) && (
     !args.collapse || selection.some((part) => !Number.isInteger(part)) ||
@@ -104,6 +109,20 @@ async function main(argv) {
   }
 
   const path = basename(args.source);
+  let moduleSources = {};
+  let moduleGraph;
+  try {
+    if (args.modulesDir) {
+      moduleGraph = await import("./moduleGraph.js");
+      moduleSources = moduleGraph.loadModuleSources(args.source, args.modulesDir);
+    }
+  } catch (error) {
+    process.stderr.write(`Invalid MODULES workspace: ${error.message}\n`);
+    return 2;
+  }
+  const sourceFiles = [[path, source], ...Object.entries(moduleSources).sort(([a], [b]) => a.localeCompare(b))]
+    .map(([file, text]) => ({ path: file,
+      sha256: createHash("sha256").update(text).digest("hex"), line_count: text.split("\n").length }));
   const write = (event) => process.stdout.write(JSON.stringify(event) + "\n");
 
   const collapser = args.collapse
@@ -129,11 +148,13 @@ async function main(argv) {
   // Instrumenting can fail on a program that does not parse, and that is a result rather than a crash:
   // the user gets told which line, the same way the Python adapter reports a SyntaxError.
   let instrumented;
+  let graph;
   try {
-    instrumented = instrument(source, { path });
+    if (moduleGraph) graph = moduleGraph.prepareModuleGraph(path, source, moduleSources);
+    else instrumented = instrument(source, { path });
   } catch (error) {
     const header = tracer.header(process.version);
-    header.session.source_files[0].sha256 = createHash("sha256").update(source).digest("hex");
+    header.session.source_files = sourceFiles;
     header.session.guards_active = guardsApplied();
     write(header);
     tracer.emit("run_start", {});
@@ -143,8 +164,7 @@ async function main(argv) {
   }
 
   const header = tracer.header(process.version);
-  header.session.source_files[0].sha256 = createHash("sha256").update(source).digest("hex");
-  header.session.source_files[0].line_count = tracer.lineCount;
+  header.session.source_files = sourceFiles;
   header.session.guards_active = guardsApplied();
   write(header);
 
@@ -169,10 +189,13 @@ async function main(argv) {
   let status = "ok";
   let exitCode = 0;
   try {
-    // A data: URL, so the instrumented text runs as a real module with import support and without ever
-    // being written to disk.
-    const url = `data:text/javascript;base64,${Buffer.from(instrumented.code).toString("base64")}`;
-    await import(url);
+    if (graph) {
+      await moduleGraph.evaluateModuleGraph(path, graph.prepared, tracer);
+    } else {
+      // Preserve the proven single-file path; only explicit MODULES runs use the in-memory linker.
+      const url = `data:text/javascript;base64,${Buffer.from(instrumented.code).toString("base64")}`;
+      await import(url);
+    }
   } catch (error) {
     if (error instanceof BudgetExceeded) {
       status = tracer.stopReason ?? "step_limit";
@@ -190,7 +213,7 @@ async function main(argv) {
   // how it finished. A budget stop leaves emission switched off, so it has to be switched back on first or
   // the trace ends with a frame that was pushed and never popped.
   tracer.seal();
-  tracer.leave();
+  while (tracer.stack.length > 0) tracer.leave();
   tracer.finish(status, exitCode);
   return status === "ok" || status === "step_limit" || status === "timeout" ? 0 : 1;
 }

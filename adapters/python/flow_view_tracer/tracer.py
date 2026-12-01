@@ -242,7 +242,9 @@ class Tracer:
         self.display_path = os.path.basename(self.path)
         self.emitter = emitter
         self.options = options or TracerOptions()
-        self.analysis: SourceAnalysis = analyze(self.path, source)
+        # Python's UTF-8 file loader accepts an initial BOM. Preserve the original text for
+        # SHA-256/source display, but omit only that marker when parsing/compiling the program.
+        self.analysis: SourceAnalysis = analyze(self.path, source.removeprefix(chr(0xfeff)))
         self._sources = {_source_key(self.path): source}
         self._paths = {_source_key(self.path): self.display_path}
         self._analyses = {_source_key(self.path): self.analysis}
@@ -251,7 +253,7 @@ class Tracer:
             key = _source_key(full)
             self._sources[key] = text
             self._paths[key] = relative.replace("\\", "/")
-            self._analyses[key] = analyze(full, text)
+            self._analyses[key] = analyze(full, text.removeprefix(chr(0xfeff)))
 
         self._root_code: Any = None
         self._registry = Registry(on_new=self._announce)
@@ -990,7 +992,7 @@ class Tracer:
             "__file__": self.path,
             "__builtins__": __builtins__,
         }
-        code = compile(self.source, self.path, "exec")
+        code = compile(self.source.removeprefix(chr(0xfeff)), self.path, "exec")
 
         self.emitter.emit("run_start")
         status = "ok"

@@ -314,6 +314,26 @@ language its toolchain supports. The Lite zip works offline with no install.
 
 ---
 
+## Priority addendum — UI and MODULES (requested 2026-11-29)
+
+Multi-file projects were moved out of Deferred by the user's newer priority; the original
+single-file language and Lite gates remain valid. Do not claim the whole MODULES milestone while
+native adapters remain single-file.
+
+- [x] Responsive UI alignment at five viewports: `433ab9c`, Linux CI `46251748313` passed.
+- [x] Bounded shared workspace/file explorer, per-file trace paths and Python imports: `9491482`,
+      Linux CI `46281661613` passed.
+- [~] JavaScript relative ESM imports, file-aware tracing and replay: Windows local tests, browser
+      and installed-wheel gates pass; final regression rerun and Linux CI still pending.
+- [ ] C/C++ `.c`/`.cpp` and local header compilation, linking and debugger cross-file stepping.
+- [ ] Java multi-source compilation, packages/classes and JDI cross-file stepping.
+- [ ] Professional repository cleanup only after files are proven unnecessary.
+
+**Each language gate:** workspace security and persistence, real import/compilation, valid per-file
+trace, forward/inverse replay, browser and installed-wheel checks, remote hash and Linux CI.
+
+---
+
 ## Deferred
 
 Kept out of v1 on purpose, and unblocked by this architecture rather than obstructed by it. Each is
@@ -321,7 +341,6 @@ additive: new event types and new renderers, no changes to what already works.
 
 - Concurrency — threads, async/await, promises; timeline lanes and an event-loop view
 - Rendered graphical output — matplotlib, turtle, canvas
-- Multi-file projects
 - Step-into for pure Python and JavaScript library code
 - More languages — Go, Rust, C#, Ruby
 - Shareable permalinks and embeds, GIF/video export

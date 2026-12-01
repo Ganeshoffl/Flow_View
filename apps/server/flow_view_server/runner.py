@@ -222,6 +222,7 @@ def _javascript_adapter(workdir: str, limits: "RunLimits") -> Adapter:
                 "--expand-region",
                 "--expand-from-iter",
                 "--expand-to-iter",
+                "--modules-dir",
             }
         ),
         # Nothing extra. The PYTHON* variables the Python child needs are meaningless here, and passing
@@ -426,14 +427,14 @@ class Runner:
         if self.request.expand is not None and self.request.language not in {"python", "javascript"}:
             raise ValueError(f"{self.request.language} cannot expand collapsed loops yet.")
         modules = validate_workspace(self.request.language, self.request.modules)
-        if modules and self.request.language != "python":
+        if modules and self.request.language not in {"python", "javascript"}:
             raise ValueError(f"{self.request.language} workspace execution is not available yet.")
         self._workdir = tempfile.mkdtemp(prefix="flow_view_run_")
         limits = self.request.limits
         adapter = adapter_for(self.request.language, self._workdir, limits)
 
         source_path = Path(self._workdir) / adapter.source_name
-        source_path.write_text(self.request.source, encoding="utf-8")
+        source_path.write_text(self.request.source, encoding="utf-8", newline="\n")
         if modules:
             try:
                 write_workspace(Path(self._workdir), modules)
@@ -442,7 +443,12 @@ class Runner:
                 self._workdir = None
                 raise
 
-        command = [*adapter.launcher, str(adapter.script), "--source", str(source_path)]
+        launcher = [*adapter.launcher]
+        if modules and self.request.language == "javascript":
+            # SourceTextModule is only enabled for explicit workspace runs; keep the proven
+            # data-URL single-file path and its Node flags unchanged.
+            launcher.insert(1, "--experimental-vm-modules")
+        command = [*launcher, str(adapter.script), "--source", str(source_path)]
         # Only the flags this adapter understands. Sending one it does not leaves the ceiling unenforced
         # while the request says it was asked for, and nothing anywhere reports the difference.
         optional: list[tuple[str, str | None]] = [

@@ -62,8 +62,8 @@ const JUMPS = new Set(["ReturnStatement", "BreakStatement", "ContinueStatement",
  * Instrument a program.
  *
  * @param {string} source the user's program, unmodified
- * @param {{ path?: string }} [options]
- * @returns {{ code: string, lineCount: number }}
+ * @param {{ path?: string, regionStart?: number }} [options]
+ * @returns {{ code: string, lineCount: number, path: string, nextRegion: number }}
  */
 export function instrument(source, options = {}) {
   const path = options.path ?? "main.js";
@@ -75,12 +75,12 @@ export function instrument(source, options = {}) {
   });
 
   const edits = new MagicString(source);
-  const state = { nextRegion: 0 };
+  const state = { nextRegion: options.regionStart ?? 0 };
 
   // The module body is a frame like any other, so the stack pane has something to show at depth zero.
   instrumentBody(ast.body, edits, source, state, functionScope([]));
 
-  return { code: edits.toString(), lineCount: source.split("\n").length, path };
+  return { code: edits.toString(), lineCount: source.split("\n").length, path, nextRegion: state.nextRegion };
 }
 
 /**
@@ -211,6 +211,16 @@ function instrumentReturn(statement, edits, scope) {
  */
 function instrumentInner(statement, edits, source, state, scope) {
   switch (statement.type) {
+    case "ExportNamedDeclaration":
+    case "ExportDefaultDeclaration":
+      if (statement.declaration?.type === "ArrowFunctionExpression" ||
+          statement.declaration?.type === "FunctionExpression") {
+        instrumentFunction(statement.declaration, edits, source, state, scope, "default");
+      } else if (statement.declaration) {
+        instrumentInner(statement.declaration, edits, source, state, scope);
+      }
+      return;
+
     case "FunctionDeclaration":
       instrumentFunction(statement, edits, source, state, scope, statement.id?.name ?? "anonymous");
       return;
@@ -357,8 +367,13 @@ function instrumentFunction(fn, edits, source, state, parentScope, name) {
 
 /** The names a statement brings into scope. */
 function declaredNames(statement) {
+  if (statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration") {
+    return statement.declaration ? declaredNames(statement.declaration) : [];
+  }
   const names = [];
-  if (statement.type === "VariableDeclaration") {
+  if (statement.type === "ImportDeclaration") {
+    for (const specifier of statement.specifiers) names.push(specifier.local.name);
+  } else if (statement.type === "VariableDeclaration") {
     for (const declarator of statement.declarations) collectPattern(declarator.id, names);
   } else if (statement.type === "FunctionDeclaration" && statement.id) {
     names.push(statement.id.name);

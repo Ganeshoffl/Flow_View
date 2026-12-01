@@ -237,7 +237,7 @@ async def _start_run(websocket: WebSocket, session: Session, message: dict[str, 
 
     try:
         modules = validate_workspace(language, message.get("modules"))
-        if modules and language != "python":
+        if modules and language not in {"python", "javascript"}:
             raise ValueError(f"{language} workspace execution is not available yet.")
     except ValueError as error:
         await websocket.send_json({"type": "error", "message": str(error)})

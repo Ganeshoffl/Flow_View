@@ -8,6 +8,7 @@ claiming support and failing later.
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from pathlib import Path
 from typing import Any
@@ -702,6 +703,189 @@ class TestPythonWorkspace:
         result = run_program(client, "print(1)\n", modules={"MODULES/../../outside.py": "x = 1"})
         assert result["errors"] and "MODULES" in result["errors"][0]["message"]
         assert not result["header"] and not result["events"]
+
+
+@pytest.mark.parametrize("language,source,module", [
+    ("python", "from MODULES.helper import square\r\nprint(square(5))\r\n",
+     "def square(n):\r\n    return n * n\r\n"),
+    ("javascript", "import {square} from './MODULES/helper.js';\r\n"
+                   "console.log(square(5));\r\n",
+     "export function square(n) {\r\n  return n * n;\r\n}\r\n"),
+])
+def test_workspace_digests_preserve_original_line_endings(client: Any, language: str,
+                                                          source: str, module: str) -> None:
+    if language == "javascript" and node_is_absent():
+        pytest.skip("Node is not installed")
+    extension = "py" if language == "python" else "js"
+    result = run_program(client, source, language=language,
+                         modules={f"MODULES/helper.{extension}": module})
+    assert not result["errors"], result["errors"]
+    assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "25\n"
+    files = result["header"]["session"]["source_files"]
+    assert files[0]["sha256"] == hashlib.sha256(source.encode("utf-8")).hexdigest()
+    assert files[1]["sha256"] == hashlib.sha256(module.encode("utf-8")).hexdigest()
+    bom_source, bom_module = chr(0xfeff) + source, chr(0xfeff) + module
+    bom = run_program(client, bom_source, language=language,
+                      modules={f"MODULES/helper.{extension}": bom_module})
+    assert not bom["errors"] and bom["events"][-1]["status"] == "ok"
+    assert "".join(e["text"] for e in bom["events"] if e["t"] == "stdout") == "25\n"
+    assert [f["sha256"] for f in bom["header"]["session"]["source_files"]] == [
+        hashlib.sha256(text.encode("utf-8")).hexdigest() for text in (bom_source, bom_module)
+    ]
+
+
+@needs_node
+class TestJavaScriptWorkspace:
+    def test_relative_imports_trace_each_module_and_keep_heap_objects(self, client: Any) -> None:
+        source = "import {answer} from './MODULES/helpers.js';\nconsole.log(answer(5));\n"
+        modules = {
+            "MODULES/helpers.js": "import {square} from './nested/calculations.js';\n"
+                                  "export function answer(n) { const result = { value: square(n) }; "
+                                  "return result.value; }\n",
+            "MODULES/nested/calculations.js": "export function square(n) { return n * n; }\n",
+        }
+        result = run_program(client, source, language="javascript", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "25\n"
+        header = result["header"]["session"]
+        assert {e["path"] for e in header["source_files"]} == {"main.js", *modules}
+        assert {"main.js", *modules} <= {e["path"] for e in result["events"] if e["t"] == "step_line"}
+        assert any(e["t"] == "step_line" and e["path"] == "MODULES/helpers.js"
+                   and e["line"] == 2 for e in result["events"])
+        assert any(e["t"] == "frame_push" and e.get("path") == "MODULES/nested/calculations.js"
+                   and e["func"] == "square" for e in result["events"])
+        assert any(e["t"] == "obj_new" for e in result["events"])
+        assert any(e["t"] == "var_set" and e["name"] == "result" for e in result["events"])
+        trace = {"schema": result["header"]["schema"], "session": header, "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_exception_in_module_reports_file_and_message(self, client: Any) -> None:
+        result = run_program(client, "import {fail} from './MODULES/fail.js';\nfail();\n",
+                             language="javascript", modules={
+            "MODULES/fail.js": ("export function fail() {\n"
+                                "  const message = 'module failure';\n"
+                                "  throw new Error(message);\n}\n")
+        })
+        assert not result["errors"], result["errors"]
+        raised = [e for e in result["events"] if e["t"] == "exception_raise"]
+        assert any(e["path"] == "MODULES/fail.js" and e["line"] == 3
+                   and e["message"] == "module failure" for e in raised)
+        uncaught = next(e for e in result["events"] if e["t"] == "exception_uncaught")
+        assert uncaught["message"] == "module failure"
+        assert any(frame["path"] == "MODULES/fail.js" for frame in uncaught["stack"])
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+
+    def test_default_export_reexport_and_circular_relative_imports(self, client: Any) -> None:
+        modules = {
+            "MODULES/calc.js": "export default function square(n) { return n * n; }\n",
+            "MODULES/bridge.js": "export { default as square } from './calc.js';\n",
+            "MODULES/a.js": "import {b} from './b.js'; export function a() { return b() + 1; }\n",
+            "MODULES/b.js": "import {a} from './a.js'; export function b() { return 24; }\n",
+            "MODULES/double.js": "export default n => n * 2;\n",
+        }
+        source = ("import {square} from './MODULES/bridge.js';\n"
+                  "import {a} from './MODULES/a.js';\n"
+                  "import double from './MODULES/double.js';\n"
+                  "import {basename} from 'node:path';\n"
+                  "console.log(square(5), a(), double(5), basename('/tmp/helper.js'));\n")
+        result = run_program(client, source, language="javascript", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "25 25 10 helper.js\n"
+        assert any(e["t"] == "frame_push" and e.get("path") == "MODULES/double.js"
+                   and e["func"] == "default" for e in result["events"])
+        assert any(e["t"] == "frame_push" and e.get("path") == "MODULES/calc.js"
+                   and e["func"] == "square" for e in result["events"])
+        trace = {"schema": result["header"]["schema"], "session": result["header"]["session"],
+                 "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_missing_or_nonworkspace_import_is_a_clear_program_error(self, client: Any) -> None:
+        modules = {"MODULES/present.js": "export const value = 1;\n"}
+        for specifier, expected in (("./MODULES/missing.js", "Cannot resolve"),
+                                    ("left-pad", "Only relative MODULES or Node built-in"),
+                                    ("../../outside.js", "Cannot resolve")):
+            source = f"import {{value}} from '{specifier}';\nconsole.log(value);\n"
+            result = run_program(client, source, language="javascript", modules=modules)
+            assert not result["errors"], result["errors"]
+            end = result["events"][-1]
+            assert end["t"] == "run_end" and end["status"] == "error"
+            assert any(e["t"] == "exception_uncaught" and expected in e["message"]
+                       for e in result["events"])
+
+    def test_module_prompt_and_bounded_loop_remain_replayable(self, client: Any) -> None:
+        source = "import {accumulate} from './MODULES/math.js';\nconsole.log(accumulate(300));\n"
+        modules = {"MODULES/math.js": (
+            "export function accumulate(n) { const who = prompt('Name?'); "
+            "let sum = 0; for (let i=0; i<n; i++) { sum += i; } "
+            "console.log(who); return sum; }\n"
+        )}
+        original = run_program(client, source, language="javascript", modules=modules, stdin="Ada\n")
+        assert not original["errors"], original["errors"]
+        fold = next(e for e in original["events"] if e["t"] == "collapse")
+        first = fold["from_iter"] + 4
+        selected = {"region": fold["region"], "from_iter": first, "to_iter": first + 3}
+        expanded = run_program(client, source, language="javascript", modules=modules,
+                               stdin="Ada\n", expand=selected)
+        assert not expanded["errors"], expanded["errors"]
+        for result in (original, expanded):
+            assert [e["text"] for e in result["events"] if e["t"] == "stdin_response"] == ["Ada"]
+            assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "Ada\n44850\n"
+            trace = {"schema": result["header"]["schema"], "session": result["header"]["session"],
+                     "events": result["events"]}
+            assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+        assert {e["i"] for e in expanded["events"] if e["t"] == "loop_iter"
+                and e["region"] == fold["region"]} >= set(range(first, first + 4))
+    def test_shebang_sources_keep_original_digest_and_lines(self, client: Any) -> None:
+        source = "#!/usr/bin/env node\nimport {square} from './MODULES/calcs.js';\nconsole.log(square(5));\n"
+        module = "#!/usr/bin/env node\nexport function square(n) { return n*n; }\n"
+        result = run_program(client, source, language="javascript", modules={"MODULES/calcs.js": module})
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "25\n"
+        files = result["header"]["session"]["source_files"]
+        assert files[0]["sha256"] == hashlib.sha256(source.encode()).hexdigest()
+        assert files[1]["sha256"] == hashlib.sha256(module.encode()).hexdigest()
+        assert any(e["t"] == "step_line" and e["path"] == "MODULES/calcs.js"
+                   and e["line"] == 2 for e in result["events"])
+
+    def test_invalid_module_source_keeps_valid_partial_trace(self, client: Any) -> None:
+        result = run_program(client, "import {x} from './MODULES/broken.js';\n",
+                             language="javascript", modules={"MODULES/broken.js": "export const x = ;\n"})
+        assert not result["errors"], result["errors"]
+        assert {e["path"] for e in result["header"]["session"]["source_files"]} == {
+            "main.js", "MODULES/broken.js"
+        }
+        assert any(e["t"] == "note" and "MODULES/broken.js" in e["text"]
+                   for e in result["events"])
+        assert result["events"][-1]["status"] == "error"
+        trace = {"schema": result["header"]["schema"], "session": result["header"]["session"],
+                 "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_module_loop_regions_are_unique_and_budgets_remain_valid(self, client: Any) -> None:
+        source = ("import {sum} from './MODULES/loop.js';\n"
+                  "let offset = 0; for (let i=0; i<2; i++) { offset += i; }\n"
+                  "console.log(sum(300) + offset);\n")
+        modules = {"MODULES/loop.js": (
+            "export function sum(n) { let total = 0; "
+            "for (let i=0; i<n; i++) { total += i; } return total; }\n"
+        )}
+        result = run_program(client, source, language="javascript", modules=modules)
+        assert not result["errors"], result["errors"]
+        regions = [e["region"] for e in result["events"] if e["t"] == "loop_enter"]
+        assert len(regions) == len(set(regions)) == 2
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "44851\n"
+        limited = run_program(client, "import {run} from './MODULES/loop.js'; run();",
+                              language="javascript", modules={
+            "MODULES/loop.js": "export function run(){ let x=0; while(true) { x += 1; } }"
+        }, limits={"max_steps": 100})
+        assert not limited["errors"], limited["errors"]
+        assert limited["events"][-1]["status"] == "step_limit"
+        trace = {"schema": limited["header"]["schema"],
+                 "session": limited["header"]["session"], "events": limited["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
 
 
 class TestLoopExpansion:

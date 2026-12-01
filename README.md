@@ -39,8 +39,9 @@ pip install 'flow-view[server]'
 flow-view
 ```
 
-That serves the interface and the API from `127.0.0.1:7474` and opens a browser. No network is
-used after installation, and nothing is sent anywhere.
+That serves the interface and API from `127.0.0.1:7474` and opens a browser. Flow_View itself
+makes no external requests after installation; code you choose to execute can still have its own
+side effects, including network access where the platform cannot restrict it.
 
 ### Save and reopen a run
 
@@ -53,26 +54,37 @@ stay on your machine; there is no account or upload service. The current browser
 never execute it unless you deliberately press **Run again**. A large file can pause the tab while
 its trace is validated and indexed (a 19 MB, 100k-step import took ~4.5 s in headless Edge on Windows).
 
-### Edit Python MODULES files
+### Edit Python and JavaScript MODULES files
 
-The Run view has a **WORKSPACE / MODULES** explorer. Create or upload a `.py` file such as
-`MODULES/calculations.py`, edit it in a tab, and import it from the main program:
+The Run view has a **WORKSPACE / MODULES** explorer. Create or upload a `.py` or `.js` source
+file, edit it in a tab, and import it from the main program. Python example:
 
 ```python
+# MODULES/calculations.py: def square(n): return n * n
 from MODULES.calculations import square
 print(square(5))
 ```
 
+JavaScript example (include `.js` in relative import specifiers, as Node ESM does):
+
+```javascript
+// MODULES/calculations.js: export function square(n) { return n * n; }
+import { square } from './MODULES/calculations.js';
+console.log(square(5));
+```
+
 Each run writes the files into a fresh temporary workspace and traces calls, lines, locals and
-exceptions in the module under its own source path. Nested packages, imports between modules and
-ordinary Python standard-library imports work without uploading standard-library files. Files must
-have safe relative `MODULES/` paths: at most 32 files, 256 KB each, 1 MB total. Missing/invalid
-imports are reported by the running program. **Save workspace / Open workspace** use an editable
-`.fvworkspace.json` file; they are distinct from **Save session / Open session**, which preserve a
-recorded, non-executing trace and verify the SHA-256 of every bundled source before replay. The
-browser does not autosave unsaved edits; use Save workspace before closing the tab. Other languages'
-MODULES files can be edited, but multi-file execution for JavaScript, C, C++ and Java is **not yet
-available**; their existing single-file tracing is unchanged. No packages are installed automatically.
+exceptions under their own source paths. Python supports nested packages, imports between modules
+and ordinary standard-library imports without uploading standard-library files. JavaScript modules
+support relative imports, named/default exports, re-exports, circular imports and Node built-ins
+under the existing Node process permissions. The in-memory linker does **not** resolve bare
+third-party packages or dynamic `import()`; no packages are installed automatically. Files must have
+safe relative `MODULES/` paths: at most 32 files, 256 KB each, 1 MB total. Missing/invalid imports
+are reported in the run. **Save workspace / Open workspace** use an editable `.fvworkspace.json` file;
+they are distinct from **Save session / Open session**, which preserve a recorded, non-executing trace
+and verify the SHA-256 of every bundled source before replay. The browser does not autosave unsaved
+edits; use Save workspace before closing the tab. C, C++ and Java MODULES files can be edited but
+multi-file execution for those adapters is **not yet available**; their single-file tracing is unchanged.
 
 ### Inspect a folded loop
 
@@ -106,6 +118,8 @@ It exercises all five adapters at five viewport sizes, deep stacks, input, fold 
 sessions and the Examples view. Pane scrolling is intentional on short desktop screens. With the same
 local server running, `python scripts/verify-workspace.py http://127.0.0.1:7474` checks Python
 MODULES editing, imports, source navigation, reverse replay, save/reopen and invalid paths in Edge.
+`python scripts/verify-javascript-workspace.py http://127.0.0.1:7474` exercises relative imports,
+file-aware playback, saved sessions and fold expansion in the same browser.
 
 The development extra includes the HTTP client needed by recent Starlette TestClient releases. See
 `PROJECT_AUDIT.md` for measured gates.

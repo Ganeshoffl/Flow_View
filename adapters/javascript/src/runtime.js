@@ -255,7 +255,7 @@ export class Tracer {
     }
     const caller = this.currentFrame();
 
-    this.frames.set(frame, { previous: new Map(entries), line, name, loops: [] });
+    this.frames.set(frame, { previous: new Map(entries), line, name, path: this.path, loops: [] });
     this.stack.push(frame);
 
     this.emit("frame_push", {
@@ -274,9 +274,13 @@ export class Tracer {
 
   /** The call finished, however it finished — this runs from a `finally`, so exceptions come here too. */
   leave() {
+    // A budget throw runs generated finally blocks while emission is stopped. Keep those frames
+    // intact until seal() can emit their loop exits and pops in innermost-first order.
+    if (this.stopped) return;
     const frame = this.currentFrame();
     if (frame === undefined) return;
     const state = this.frames.get(frame);
+    this.path = state?.path ?? this.path;
 
     // A `return` from inside a loop skips the loopExit that sits after the loop statement, so any region
     // this frame still has open is closed here. Without this the trace would contain a loop_enter with no
@@ -444,7 +448,7 @@ export class Tracer {
       const state = this.frames.get(this.stack[i]);
       entries.push({
         func: state?.name ?? "<unknown>",
-        path: this.path,
+        path: state?.path ?? this.path,
         line: state?.line ?? 1,
       });
     }
@@ -748,7 +752,9 @@ function typeNameOfError(error) {
 }
 
 function messageOfError(error) {
-  if (error instanceof Error) return String(error.message);
+  if (error instanceof Error || (error && typeof error.message === "string")) {
+    return String(error.message);
+  }
   try {
     return typeof error === "string" ? error : JSON.stringify(error) ?? String(error);
   } catch {

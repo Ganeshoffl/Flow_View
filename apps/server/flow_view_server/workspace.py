@@ -70,4 +70,4 @@ def write_workspace(workdir: Path, files: dict[str, str]) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.resolve().is_relative_to(root) or target.is_symlink():
             raise ValueError("MODULES path escapes the temporary workspace.")
-        target.write_text(text, encoding="utf-8")
+        target.write_text(text, encoding="utf-8", newline="\n")
