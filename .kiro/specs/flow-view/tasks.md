@@ -323,9 +323,11 @@ native adapters remain single-file.
 - [x] Responsive UI alignment at five viewports: `433ab9c`, Linux CI `46251748313` passed.
 - [x] Bounded shared workspace/file explorer, per-file trace paths and Python imports: `9491482`,
       Linux CI `46281661613` passed.
-- [~] JavaScript relative ESM imports, file-aware tracing and replay: Windows local tests, browser
-      and installed-wheel gates pass; final regression rerun and Linux CI still pending.
-- [ ] C/C++ `.c`/`.cpp` and local header compilation, linking and debugger cross-file stepping.
+- [x] JavaScript relative ESM imports, file-aware tracing and replay: `3753185`, Windows
+      browser/wheel/full gates and Linux CI run `46707680387` passed.
+- [~] C `.c`/`.h` compilation/linking and debugger source paths: Windows native/server/browser,
+      final full regression and installed-wheel gates pass; commit/push and Linux CI pending.
+- [ ] C++ `.cpp`/`.cc` plus local header compilation, linking and debugger cross-file stepping.
 - [ ] Java multi-source compilation, packages/classes and JDI cross-file stepping.
 - [ ] Professional repository cleanup only after files are proven unnecessary.
 

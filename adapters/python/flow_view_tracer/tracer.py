@@ -625,7 +625,7 @@ class Tracer:
         )
 
     def _is_foreign_finalizer(self, frame: FrameType) -> bool:
-        """Whether this is somebody else's ``__del__``, run by the interpreter of its own accord.
+        """Whether this runs under foreign finalization or interpreter weakref cleanup.
 
         ``__del__`` is the one method nobody calls. It fires whenever the last reference happens to go
         away — a fact about the interpreter's bookkeeping rather than about the program — and it can
@@ -640,7 +640,9 @@ class Tracer:
 
         A ``__del__`` the user wrote is a different matter: it is their code, they will want to see it
         run, and the surprise of *when* it runs is worth showing rather than hiding. So only foreign
-        ones are refused.
+        ones are refused. The standard-library WeakSet ``_remove`` callback is similar GC
+        housekeeping: it can run unpredictably while a user class is being created, without a
+        user call. Its own code is refused, but a user-defined ``_remove`` is still their code.
 
         Refusing the finalizer itself is not enough, because whatever it calls has to go too, and the
         two backends do not agree on how a frame becomes known. Walking outward until the first frame
@@ -652,7 +654,12 @@ class Tracer:
         current: FrameType | None = frame
         while current is not None and hops < _FINALIZER_SEARCH_LIMIT:
             code = current.f_code
-            if code.co_name == "__del__" and not self._is_user_file(code.co_filename):
+            # WeakSet's removal callback runs when GC releases a weak reference, not when
+            # user source calls it. Monitoring can see that bookkeeping during a class body
+            # while settrace happens to suppress it, yielding nondeterministic trace drift.
+            weakset_cleanup = (code.co_name == "_remove"
+                               and os.path.basename(code.co_filename) == "_weakrefset.py")
+            if (code.co_name == "__del__" or weakset_cleanup) and not self._is_user_file(code.co_filename):
                 return True
             if id(current) in self._frames:
                 # Reached a frame the tracer is already following, so nothing above it was a finalizer.

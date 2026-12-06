@@ -205,7 +205,8 @@ class TestCapabilities:
             assert adapter.source_name == "main.c"
             assert adapter.launcher == [sys.executable, "-I"]
             assert adapter.accepts == frozenset(
-                {"--session-id", "--max-steps", "--wall-ms", "--memory-mb", "--output-bytes"}
+                {"--session-id", "--max-steps", "--wall-ms", "--memory-mb", "--output-bytes",
+                 "--modules-dir"}
             )
         finally:
             cap.language_support.cache_clear()
@@ -618,6 +619,175 @@ class TestRunningJava:
         assert [e["source"] for e in events if e["t"] == "stdin_response"] == ["interactive"] * 2
         assert "".join(e["text"] for e in events if e["t"] == "stdout") == "Ada Grace\n"
         assert events[-1]["status"] == "ok"
+
+
+@pytest.mark.skipif(
+    not __import__("shutil").which("gdb") or not __import__("shutil").which("gcc"),
+    reason="C MODULES requires GCC and GDB",
+)
+class TestCWorkspace:
+    def test_links_sources_and_traces_module_frames(self, client: Any) -> None:
+        source = ('#include <stdio.h>\n#include "MODULES/calculations.h"\n'
+                  'int main(void) {\n int answer=square(5);\n printf("%d\\n",answer);\n return 0;\n}\n')
+        modules = {
+            "MODULES/calculations.h": "int square(int n);\n",
+            "MODULES/calculations.c": ('#include "calculations.h"\nint square(int n){\n'
+                                       ' int result=n*n;\n return result;\n}\n'),
+        }
+        result = run_program(client, source, language="c", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "25\n"
+        header = result["header"]["session"]
+        assert {f["path"] for f in header["source_files"]} == {"main.c", *modules}
+        for file in header["source_files"]:
+            text = source if file["path"] == "main.c" else modules[file["path"]]
+            assert file["sha256"] == hashlib.sha256(text.encode("utf-8")).hexdigest()
+        assert any(e["t"] == "frame_push" and e["func"] == "square"
+                   and e["path"] == "MODULES/calculations.c" for e in result["events"])
+        assert any(e["t"] == "step_line" and e["path"] == "MODULES/calculations.c"
+                   and e["line"] == 3 for e in result["events"])
+        assert any(e["t"] == "var_set" and e["name"] == "result"
+                   and e["value"] == {"prim": 25} for e in result["events"])
+        trace = {"schema": result["header"]["schema"], "session": header, "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+    def test_crlf_sources_keep_exact_digest(self, client: Any) -> None:
+        source = ('#include <stdio.h>\r\n#include "MODULES/square.h"\r\n'
+                  'int main(void) { printf("%d",square(5)); return 0; }\r\n')
+        modules = {
+            "MODULES/square.h": "int square(int n);\r\n",
+            "MODULES/square.c": ('#include "square.h"\r\nint square(int n) {\r\n'
+                                  ' return n*n;\r\n}\r\n'),
+        }
+        result = run_program(client, source, language="c", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "25"
+        for item in result["header"]["session"]["source_files"]:
+            text = source if item["path"] == "main.c" else modules[item["path"]]
+            assert item["sha256"] == hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def test_static_header_function_has_its_own_source_and_lines(self, client: Any) -> None:
+        source = ('#include <stdio.h>\n#include "MODULES/calculations.h"\n'
+                  'int main(void) {\n printf("%d\\n",compute(5));\n return 0;\n}\n')
+        modules = {
+            "MODULES/calculations.h": "int compute(int n);\n",
+            "MODULES/helpers.h": "static int twice(int n) {\n int doubled=n*2;\n return doubled;\n}\n",
+            "MODULES/calculations.c": ('#include "calculations.h"\n#include "helpers.h"\n'
+                                       'int compute(int n) { return twice(n)+n; }\n'),
+        }
+        result = run_program(client, source, language="c", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "15\n"
+        assert any(e["t"] == "frame_push" and e["func"] == "twice"
+                   and e["path"] == "MODULES/helpers.h" for e in result["events"])
+        assert any(e["t"] == "step_line" and e["path"] == "MODULES/helpers.h"
+                   and e["line"] == 2 for e in result["events"])
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+    def test_branch_in_module_reports_its_own_line(self, client: Any) -> None:
+        source = ('#include <stdio.h>\n#include "MODULES/choose.h"\n'
+                  'int main(void){ printf("%d",choose(2)); return 0; }\n')
+        modules = {
+            "MODULES/choose.h": "int choose(int n);\n",
+            "MODULES/choose.c": ('#include "choose.h"\nint choose(int n) {\n'
+                                 ' if(n>0) {\n  return n+1;\n }\n return 0;\n}\n'),
+        }
+        result = run_program(client, source, language="c", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "3"
+        assert any(e["t"] == "branch" and e["path"] == "MODULES/choose.c"
+                   and e["line"] == 3 and e["outcome"] == "taken" for e in result["events"])
+
+    def test_module_loop_folds_without_losing_output_or_state(self, client: Any) -> None:
+        source = ('#include <stdio.h>\n#include "MODULES/sum.h"\n'
+                  'int main(void) {\n printf("%d\\n",sum());\n return 0;\n}\n')
+        modules = {
+            "MODULES/sum.h": "int sum(void);\n",
+            "MODULES/sum.c": ('#include "sum.h"\nint sum(void) {\n int i=0;\n int total=0;\n'
+                              ' for(;i<300;i++){\n  total += i;\n }\n return total;\n}\n'),
+        }
+        result = run_program(client, source, language="c", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "44850\n"
+        assert any(e["t"] == "step_line" and e["path"] == "MODULES/sum.c"
+                   for e in result["events"])
+        assert any(e["t"] == "collapse" and e["iterations"] >= 100 for e in result["events"])
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+    def test_module_input_preserves_prompt_and_source_path(self, client: Any) -> None:
+        source = ('#include <stdio.h>\n#include "MODULES/read.h"\n'
+                  'int main(void) {\n printf("%d\\n",read_number());\n return 0;\n}\n')
+        modules = {
+            "MODULES/read.h": "int read_number(void);\n",
+            "MODULES/read.c": ('#include <stdio.h>\n#include "read.h"\nint read_number(void) {\n'
+                               ' int answer=0;\n scanf("%d",&answer);\n return answer;\n}\n'),
+        }
+        result = run_program(client, source, language="c", modules=modules, stdin="25\n")
+        assert not result["errors"], result["errors"]
+        assert [e["text"] for e in result["events"] if e["t"] == "stdin_response"] == ["25"]
+        assert any(e["t"] == "stdin_request" and e["path"] == "MODULES/read.c"
+                   for e in result["events"])
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "25\n"
+
+    def test_module_fault_reports_module_stack_and_valid_partial_trace(self, client: Any) -> None:
+        source = ('#include "MODULES/fault.h"\nint main(void) {\n return fault();\n}\n')
+        modules = {
+            "MODULES/fault.h": "int fault(void);\n",
+            "MODULES/fault.c": ('#include "fault.h"\nint fault(void) {\n'
+                                ' int *missing=0;\n return *missing;\n}\n'),
+        }
+        result = run_program(client, source, language="c", modules=modules)
+        assert not result["errors"], result["errors"]
+        uncaught = next(e for e in result["events"] if e["t"] == "exception_uncaught")
+        assert any(frame["path"] == "MODULES/fault.c" for frame in uncaught["stack"])
+        assert result["events"][-1]["status"] == "error"
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_heap_links_cross_a_module_function_boundary(self, client: Any) -> None:
+        source = ('#include <stdio.h>\n#include "MODULES/list.h"\n'
+                  'int main(void) {\n struct Node *head=build(5);\n'
+                  ' printf("%d",head->next->value);\n release(head);\n return 0;\n}\n')
+        modules = {
+            "MODULES/list.h": ('struct Node { int value; struct Node *next; };\n'
+                               'struct Node *build(int n);\nvoid release(struct Node *p);\n'),
+            "MODULES/list.c": ('#include <stdlib.h>\n#include "list.h"\n'
+                               'struct Node *build(int n) {\n'
+                               ' struct Node *a=malloc(sizeof(*a));\n'
+                               ' struct Node *b=malloc(sizeof(*b));\n'
+                               ' a->value=n; b->value=n+1;\n'
+                               ' a->next=b; b->next=0;\n return a;\n}\n'
+                               'void release(struct Node *p) { free(p->next); free(p); }\n'),
+        }
+        result = run_program(client, source, language="c", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "6"
+        assert any(e["t"] == "frame_push" and e["path"] == "MODULES/list.c"
+                   and e["func"] == "build" for e in result["events"])
+        assert len([e for e in result["events"] if e["t"] == "mem_alloc"]) == 2
+        assert any(e["t"] == "obj_set" and e["value"].get("ref")
+                   for e in result["events"])
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_missing_local_header_reports_compile_failure(self, client: Any) -> None:
+        result = run_program(client, '#include "MODULES/missing.h"\nint main(void){return 0;}\n',
+                             language="c", modules={"MODULES/other.c": "int unrelated(void){return 1;}\n"})
+        assert not result["errors"], result["errors"]
+        assert any(e["t"] == "note" and "missing.h" in e["text"] for e in result["events"])
+        assert result["events"][-1]["status"] == "error"
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_invalid_workspace_is_rejected_without_tracing(self, client: Any) -> None:
+        result = run_program(client, "int main(void){return 0;}\n", language="c",
+                             modules={"MODULES/../../outside.c": "int x=1;"})
+        assert result["errors"] and "MODULES" in result["errors"][0]["message"]
+        assert not result["events"] and not result["header"]
 
 
 class TestPythonWorkspace:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -235,6 +236,37 @@ class TestTheGarbageCollectorIsNotTheProgram:
         assert not Tracer._is_foreign_finalizer(tracer, Frame()), "the user's own __del__ was refused"
         Code.co_filename = "/usr/lib/python3.12/codecs.py"
         assert Tracer._is_foreign_finalizer(tracer, Frame()), "a library __del__ was allowed through"
+
+
+    def test_weakset_gc_cleanup_is_not_a_user_call(self) -> None:
+        from flow_view_tracer.tracer import Tracer
+
+        tracer = Tracer.__new__(Tracer)
+        tracer.path = "/somewhere/main.py"
+        tracer._frames = {}
+
+        class Code:
+            co_name = "_remove"
+            co_filename = "/usr/lib/python3.12/_weakrefset.py"
+
+        class Frame:
+            f_code = Code()
+            f_back = None
+
+        assert Tracer._is_foreign_finalizer(tracer, Frame())
+        Code.co_filename = tracer.path
+        assert not Tracer._is_foreign_finalizer(tracer, Frame()), "the user's _remove was hidden"
+        Code.co_filename = "/usr/lib/python3.12/_weakrefset.py"
+
+        class ChildCode:
+            co_name = "discard"
+            co_filename = "/usr/lib/python3.12/other.py"
+
+        class ChildFrame:
+            f_code = ChildCode()
+            f_back = Frame()
+
+        assert Tracer._is_foreign_finalizer(tracer, ChildFrame())
 
 
 class TestACallbackReachedThroughALibrary:

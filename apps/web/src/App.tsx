@@ -332,7 +332,7 @@ function LiveMode({ highlighted, onHighlight }: ModeProps) {
     let modules: Record<string, string>;
     try {
       modules = validateModules(language, currentModules);
-      if (Object.keys(modules).length && language !== "python" && language !== "javascript") {
+      if (Object.keys(modules).length && !["python", "javascript", "c"].includes(language)) {
         throw new Error(`${language} MODULES execution is not available yet; the files remain editable.`);
       }
     } catch (error) {

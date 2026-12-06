@@ -218,6 +218,12 @@ class Emitter:
         self._last_flush = self._started
         self._idle_ms = 0.0
         self._collapser = collapser
+        if collapser is not None and hasattr(collapser, "chunk"):
+            # Fold size should scale with the requested retained-step budget. A 400-step
+            # ceiling with 2,000-iteration chunks otherwise needs hundreds of thousands
+            # of raw loop passes and can time out before the step limit is reachable.
+            # The default 200k-step budget leaves the ordinary 2,000-iteration chunk intact.
+            collapser.chunk = min(collapser.chunk, max(16, self.limits.max_steps // 4))
         if collapser is not None and getattr(collapser, "_seq", None) is not None:
             # The collapser stamps from_seq/to_seq onto the spans it folds, and only this knows the
             # numbering.

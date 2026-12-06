@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "packages/trace-sch
 
 from flow_view_schema import check_trace_invariants, validate_trace  # noqa: E402
 from flow_view_tracer.collapse import LoopCollapser  # noqa: E402
-from flow_view_tracer.emit import Limits  # noqa: E402
+from flow_view_tracer.emit import Emitter, Limits  # noqa: E402
 from flow_view_tracer.tracer import TracerOptions, run_source  # noqa: E402
 
 
@@ -140,6 +140,16 @@ def invert(events: list[dict[str, Any]], state: dict[str, Any]) -> dict[str, Any
 
 
 # ---------------------------------------------------------------- the unit
+
+
+def test_small_step_budget_retains_folding_but_flushes_it_before_wall_timeout() -> None:
+    small = LoopCollapser(chunk=2_000)
+    Emitter(on_event=lambda _event: None, limits=Limits(max_steps=400), collapser=small)
+    assert small.chunk == 100
+    ordinary = LoopCollapser(chunk=2_000)
+    Emitter(on_event=lambda _event: None, limits=Limits(), collapser=ordinary)
+    assert ordinary.chunk == 2_000, "million-iteration runs retain the existing default chunk"
+
 
 class TestTheCollapserAlone:
     def build(self, iterations: int, **kwargs: Any) -> list[tuple[str, dict[str, Any]]]:

@@ -19,9 +19,55 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mi import MIClient, Record
 
 
+def workspace_sources(source: Path, modules_dir: str | None, language: str) -> list[Path]:
+    """Enumerate only bounded, adjacent user files before invoking a compiler or debugger."""
+    if not modules_dir:
+        return []
+    if language != "c":
+        raise ValueError(f"{language} MODULES compilation is not available yet")
+    root = source.parent.resolve()
+    requested = Path(modules_dir)
+    directory = requested.resolve()
+    if not directory.is_dir() or requested.is_symlink() or directory != root / "MODULES":
+        raise ValueError("--modules-dir must be MODULES beside the entry source")
+    files: list[Path] = []
+    total = 0
+    seen: set[str] = set()
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink() or not path.resolve().is_relative_to(directory):
+            raise ValueError("MODULES cannot contain symlinks or escaped files")
+        relative = path.relative_to(root).as_posix()
+        parts = relative.split("/")
+        if (len(parts) > 5 or len(relative.encode("utf-8")) > 160
+                or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", part)
+                       for part in (parts[1:] if path.is_dir() else parts[1:-1]))):
+            raise ValueError(f"Invalid MODULES path: {relative}")
+        if path.is_dir():
+            continue
+        stem = path.stem
+        if (not path.is_file() or path.suffix not in {".c", ".h"}
+                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", stem)
+                or relative.casefold() in seen):
+            raise ValueError(f"Invalid MODULES source file: {relative}")
+        files.append(path.resolve())
+        seen.add(relative.casefold())
+        size = path.stat().st_size
+        total += size
+        if len(files) > 32 or size > 256 * 1024 or total > 1024 * 1024:
+            raise ValueError("MODULES exceeds the file count or source size limit")
+    return files
+
+
 class Trace:
     def __init__(self, source: Path, args: argparse.Namespace) -> None:
         self.source = source
+        self.module_files: list[Path] = getattr(args, "module_sources", [])
+        self.sources: dict[Path, list[str]] = {
+            path: path.read_text(encoding="utf-8").splitlines()
+            for path in [source, *self.module_files]
+        }
+        self.display_paths = {path: path.relative_to(source.parent).as_posix() for path in self.sources}
+        self.current_source = source
         self.args = args
         self.language = args.language
         self.seq = 0
@@ -35,6 +81,7 @@ class Trace:
         self.error_path: Path | None = None
         self.output_positions: dict[Path, int] = {}
         self.frames: list[tuple[int, str]] = []
+        self.frame_paths: dict[int, Path] = {}
         self.next_frame = 0
         self.bindings: dict[int, dict[str, dict[str, Any]]] = {}
         self.parameters: dict[int, set[str]] = {}
@@ -45,9 +92,9 @@ class Trace:
         self.return_values: dict[int, dict[str, Any]] = {}
         self.pending_exception: dict[str, Any] | None = None
         self.pending_internal_catch = False
-        self.pending_branches: dict[int, tuple[int, str, str, int]] = {}
-        self.loop_ranges: set[tuple[int, int]] = set()
-        self.loop_bodies: dict[tuple[int, int], int] = {}
+        self.pending_branches: dict[int, tuple[int, str, str, int, Path]] = {}
+        self.loop_ranges: set[tuple[Path, int, int]] = set()
+        self.loop_bodies: dict[tuple[Path, int, int], int] = {}
         self.loop_states: dict[tuple[int, int], dict[str, Any]] = {}
         self.next_region = 1
         self.allocations: dict[str, tuple[int, int]] = {}
@@ -68,36 +115,48 @@ class Trace:
         self.next_object = 1
         self.current_line = 1
         self.current_frame = 0
-        self.source_lines = source.read_text(encoding="utf-8").splitlines()
-        self.declarations: dict[tuple[str, str], tuple[int, bool]] = {}
-        function = ""
-        for number, text in enumerate(self.source_lines, 1):
-            signature = re.match(
-                r"\s*(?:static\s+)?(?:int|void|char|long|short|struct\s+\w+)"
-                r"\s+\*?\s*(\w+)\s*\(",
-                text,
-            )
-            if signature:
-                function = signature.group(1)
-            declaration = re.match(
-                r"\s*(?:(?:const|static|unsigned|signed)\s+)*"
-                r"(?:int|long|short|float|double|char|struct\s+\w+|"
-                r"[A-Za-z_]\w*(?:::\w+)*(?:<[^>]+>)?)\s*"
-                r"[*&]?\s*(\w+)(?:\s*\[\s*\d+\s*\])?\s*(=)?",
-                text,
-            )
-            if function and declaration:
-                self.declarations.setdefault(
-                    (function, declaration.group(1)), (number, declaration.group(2) == "=")
+        self.source_lines = self.sources[source]
+        self.declarations: dict[tuple[Path, str, str], tuple[int, bool]] = {}
+        for path, lines in self.sources.items():
+            self.current_source = path
+            self.source_lines = lines
+            function = ""
+            for number, text in enumerate(lines, 1):
+                signature = re.match(
+                    r"\s*(?:(?:static|inline|extern)\s+)*(?:int|void|char|long|short|struct\s+\w+)"
+                    r"\s+\*?\s*(\w+)\s*\(",
+                    text,
                 )
-        for number, text in enumerate(self.source_lines, 1):
-            if re.search(r"\b(?:while|for)\s*\(", text):
-                self.current_line = number
-                self.loop_instruction_mode(text)
+                if signature:
+                    function = signature.group(1)
+                declaration = re.match(
+                    r"\s*(?:(?:const|static|unsigned|signed)\s+)*"
+                    r"(?:int|long|short|float|double|char|struct\s+\w+|"
+                    r"[A-Za-z_]\w*(?:::\w+)*(?:<[^>]+>)?)\s*"
+                    r"[*&]?\s*(\w+)(?:\s*\[\s*\d+\s*\])?\s*(=)?",
+                    text,
+                )
+                if function and declaration:
+                    self.declarations.setdefault(
+                        (path, function, declaration.group(1)), (number, declaration.group(2) == "=")
+                    )
+            for number, text in enumerate(lines, 1):
+                if re.search(r"\b(?:while|for)\s*\(", text):
+                    self.current_line = number
+                    self.loop_instruction_mode(text)
+        self.current_source = source
+        self.source_lines = self.sources[source]
         self.current_line = 1
 
     def header(self) -> None:
-        text = self.source.read_bytes()
+        source_files = []
+        for path in self.sources:
+            data = path.read_bytes()
+            source_files.append({
+                "path": self.display_paths[path],
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "line_count": len(data.decode("utf-8").split("\n")),
+            })
         header = {
             "schema": "flow_view/trace@1",
             "session": {
@@ -106,13 +165,7 @@ class Trace:
                 "language_version": compiler_version(self.language),
                 "adapter_version": "0.1.0",
                 "profile": "full",
-                "source_files": [
-                    {
-                        "path": self.source.name,
-                        "sha256": hashlib.sha256(text).hexdigest(),
-                        "line_count": len(text.decode("utf-8").split("\n")),
-                    }
-                ],
+                "source_files": source_files,
                 "entry": {"path": self.source.name, "line": 1},
                 "limits": {
                     "max_steps": self.args.max_steps,
@@ -246,7 +299,8 @@ class Trace:
         active = [entry for entry in reversed(levels) if self.is_user_frame(entry)]
         matched = 0
         while matched < min(len(self.frames), len(active)):
-            if self.frames[matched][1] != active[matched].get("func"):
+            if (self.frames[matched][1] != active[matched].get("func")
+                    or self.frame_paths.get(self.frames[matched][0]) != self.user_source(active[matched])):
                 break
             matched += 1
         for frame, _func in reversed(self.frames[matched:]):
@@ -266,6 +320,7 @@ class Trace:
                 if owner == frame:
                     self.drop_container(frame, name)
             self.emit("frame_pop", **payload)
+            self.frame_paths.pop(frame, None)
             self.bindings.pop(frame, None)
             self.parameters.pop(frame, None)
             self.visited_lines.pop(frame, None)
@@ -311,36 +366,40 @@ class Trace:
                 ),
                 "recursion_depth": sum(1 for _id, parent in self.frames if parent == func),
                 "line": int(entry.get("line", 1)),
-                "path": self.source.name,
+                "path": self.display_for(entry),
             }
             if self.frames:
                 payload["caller"] = self.frames[-1][0]
             self.emit("frame_push", **payload)
             self.frames.append((frame, func))
+            self.frame_paths[frame] = self.user_source(entry) or self.source
             self.bindings[frame] = {}
             self.parameters[frame] = {argument["name"] for argument in args_list}
             self.visited_lines[frame] = set()
         if not active:
             return False
         innermost = active[-1]
+        self.current_source = self.user_source(innermost) or self.source
+        self.source_lines = self.sources[self.current_source]
         self.current_line = int(innermost["line"])
         self.current_frame = self.frames[-1][0]
         self.visited_lines[self.current_frame].add(self.current_line)
         self.observe_loops(self.current_frame, self.current_line, innermost.get("addr", ""))
         waiting = self.pending_branches.get(self.current_frame)
-        if waiting is not None and self.current_line != waiting[0]:
-            branch_line, expression, branch_kind, body_line = waiting
+        if waiting is not None and (self.current_line != waiting[0] or self.current_source != waiting[4]):
+            branch_line, expression, branch_kind, body_line, branch_source = waiting
             self.emit(
                 "branch",
                 frame=self.current_frame,
-                path=self.source.name,
+                path=self.display_paths[branch_source],
                 line=branch_line,
                 kind=branch_kind,
                 expr=expression,
-                outcome="taken" if self.current_line == body_line else "not_taken",
+                outcome=("taken" if self.current_source == branch_source
+                         and self.current_line == body_line else "not_taken"),
             )
             del self.pending_branches[self.current_frame]
-        source_lines = self.source.read_text(encoding="utf-8").splitlines()
+        source_lines = self.source_lines
         match = re.match(
             r"^\s*(?:}\s*)?(else\s+)?if\s*\((.*)\)\s*\{?\s*$", source_lines[self.current_line - 1]
         )
@@ -353,9 +412,11 @@ class Trace:
                 match.group(2).strip(),
                 "elif" if match.group(1) else "if",
                 body_line,
+                self.current_source,
             )
         self.emit(
-            "step_line", frame=self.current_frame, line=self.current_line, path=self.source.name
+            "step_line", frame=self.current_frame, line=self.current_line,
+            path=self.display_paths[self.current_source],
         )
         # At a function epilogue the stack pointer may already have moved; GDB can still
         # name the frame but its locals now read unrelated caller bytes.
@@ -378,7 +439,8 @@ class Trace:
                 if not name:
                     continue
                 raw_value = variable.get("value")
-                declaration = self.declarations.get((entry.get("func", ""), name))
+                declaration = self.declarations.get((self.user_source(entry) or self.source,
+                                                     entry.get("func", ""), name))
                 if declaration and name not in self.parameters.get(frame, set()):
                     declared_line, has_initializer = declaration
                     key = (frame, name)
@@ -826,17 +888,19 @@ class Trace:
 
     def observe_loops(self, frame: int, line: int, pc: str) -> None:
         for key in sorted(self.loop_states, reverse=True):
-            if key[0] != frame or key[1] <= line <= self.loop_states[key]["end"]:
+            state = self.loop_states[key]
+            if (key[0] != frame or (state["source"] == self.current_source
+                                    and key[1] <= line <= state["end"])):
                 continue
             state = self.loop_states.pop(key)
-            previous = self.source.read_text(encoding="utf-8").splitlines()[state["last_line"] - 1]
+            previous = self.sources[state["source"]][state["last_line"] - 1]
             reason = "break" if re.match(r"\s*break\s*;", previous) else "condition"
             if reason == "break":
                 self.emit(
                     "jump",
                     kind="break",
                     frame=frame,
-                    path=self.source.name,
+                    path=self.display_paths[state["source"]],
                     line=state["last_line"],
                     target_line=line,
                 )
@@ -847,8 +911,8 @@ class Trace:
                 reason=reason,
                 frame=frame,
             )
-        for start, end in sorted(self.loop_ranges):
-            if not start <= line <= end:
+        for path, start, end in sorted(self.loop_ranges):
+            if path != self.current_source or not start <= line <= end:
                 continue
             key = (frame, start)
             if key not in self.loop_states:
@@ -856,6 +920,7 @@ class Trace:
                 self.next_region += 1
                 self.loop_states[key] = {
                     "region": region,
+                    "source": path,
                     "end": end,
                     "iterations": 0,
                     "first_pc": None,
@@ -864,7 +929,7 @@ class Trace:
                 }
                 self.emit("loop_enter", region=region, line_start=start, line_end=end, frame=frame)
             state = self.loop_states[key]
-            body_line = self.loop_bodies[(start, end)]
+            body_line = self.loop_bodies[(path, start, end)]
             if line == body_line and pc:
                 if state["first_pc"] is None:
                     state["first_pc"] = pc
@@ -890,7 +955,8 @@ class Trace:
         )
         if not match or int(match.group(2)) < 100:
             return None
-        loop_range = next(((start, end) for start, end in self.loop_ranges if start == line), None)
+        loop_range = next(((start, end) for path, start, end in self.loop_ranges
+                           if path == self.current_source and start == line), None)
         if loop_range is None:
             return None
         start, end = loop_range
@@ -910,7 +976,7 @@ class Trace:
             destination += 1
         if destination > len(self.source_lines):
             return None
-        advanced, records = debugger.command(f"-exec-until {self.source.as_posix()}:{destination}")
+        advanced, records = debugger.command(f"-exec-until {self.current_source.as_posix()}:{destination}")
         self.output(records)
         if advanced.name != "running":
             raise RuntimeError(f"Could not advance counted C loop: {advanced.value}")
@@ -965,7 +1031,7 @@ class Trace:
         """Instruction-step a loop body so a one-line back edge cannot hang source stepping."""
         line = self.current_line
         if re.search(r"\b(?:while|for)\s*\(", line_text):
-            lines = self.source.read_text(encoding="utf-8").splitlines()
+            lines = self.source_lines
             balance = 0
             end = line
             for index in range(line - 1, len(lines)):
@@ -973,12 +1039,13 @@ class Trace:
                 end = index + 1
                 if balance <= 0:
                     break
-            self.loop_ranges.add((line, end))
+            self.loop_ranges.add((self.current_source, line, end))
             body = line if end == line else line + 1
             while body < end and lines[body - 1].strip() in {"", "{"}:
                 body += 1
-            self.loop_bodies[(line, end)] = body
-        return any(start <= line <= end for start, end in self.loop_ranges)
+            self.loop_bodies[(self.current_source, line, end)] = body
+        return any(path == self.current_source and start <= line <= end
+                   for path, start, end in self.loop_ranges)
 
     def capture_return(self, debugger: MIClient) -> None:
         """Read the ABI result *before* the return instruction executes.
@@ -1002,14 +1069,24 @@ class Trace:
             )
 
     def returns_integer(self, func: str) -> bool:
-        source = self.source.read_text(encoding="utf-8")
+        source = "\n".join(self.source_lines)
         return bool(
             re.search(rf"\b(?:int|long|short)\s+{re.escape(func.rsplit('::', 1)[-1])}\s*\(", source)
         )
 
-    def is_user_frame(self, entry: dict[str, Any]) -> bool:
+    def user_source(self, entry: dict[str, Any]) -> Path | None:
         name = entry.get("fullname") or entry.get("file")
-        return bool(name and Path(name).resolve() == self.source.resolve())
+        if not name:
+            return None
+        path = Path(name).resolve()
+        return path if path in self.sources else None
+
+    def display_for(self, entry: dict[str, Any]) -> str:
+        path = self.user_source(entry)
+        return self.display_paths[path] if path is not None else self.source.name
+
+    def is_user_frame(self, entry: dict[str, Any]) -> bool:
+        return self.user_source(entry) is not None
 
     def exception_stop(
         self, debugger: MIClient, stopped: Record, breakpoints: dict[str, str]
@@ -1107,8 +1184,8 @@ class Trace:
         self.emit(
             "stdin_request",
             frame=self.current_frame,
-            line=self.current_line,
-            path=self.source.name,
+            line=int(levels[1].get("line", self.current_line)),
+            path=self.display_for(levels[1]),
             prompt=self.last_stdout or "Input requested",
         )
         self.last_stdout = ""
@@ -1315,6 +1392,8 @@ def run(args: argparse.Namespace) -> int:
                 "-fno-omit-frame-pointer",
                 *(["-std=c++17"] if args.language == "cpp" else []),
                 str(source),
+                *[str(path) for path in trace.module_files if path.suffix == ".c"],
+                *(["-I", str(source.parent)] if trace.module_files else []),
                 "-o",
                 str(binary),
             ],
@@ -1451,7 +1530,7 @@ def run(args: argparse.Namespace) -> int:
                     stack = [
                         {
                             "func": item.get("func", "<unknown>"),
-                            "path": source.name,
+                            "path": trace.display_for(item),
                             "line": int(item.get("line", 1)),
                         }
                         for item in entries
@@ -1489,7 +1568,8 @@ def run(args: argparse.Namespace) -> int:
                 if trace.elapsed() >= args.wall_ms:
                     trace.end("timeout")
                     return 0
-                line_text = source.read_text(encoding="utf-8").splitlines()[trace.current_line - 1]
+                line_text = (trace.source_lines[trace.current_line - 1]
+                             if at_user_source and 1 <= trace.current_line <= len(trace.source_lines) else "")
                 # GDB's source step may run past a return and let the caller overwrite RAX.
                 # Instruction-step only on return lines; capture the register at `ret`.
                 if at_user_source and re.search(r"\breturn\b", line_text):
@@ -1531,6 +1611,7 @@ def run(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", required=True)
+    parser.add_argument("--modules-dir", help="bounded MODULES source/header directory beside main.c")
     parser.add_argument("--language", choices=("c", "cpp"))
     parser.add_argument("--session-id", default="local")
     parser.add_argument("--max-steps", type=int, default=200000)
@@ -1540,6 +1621,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.language is None:
         args.language = "cpp" if Path(args.source).suffix in {".cpp", ".cc", ".cxx"} else "c"
+    try:
+        args.module_sources = workspace_sources(Path(args.source).resolve(), args.modules_dir, args.language)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     return run(args)
 
 

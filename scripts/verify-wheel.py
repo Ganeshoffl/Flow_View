@@ -192,6 +192,41 @@ if shutil.which("gcc") and shutil.which("gdb"):
     assert events[-1]["t"] == "run_end" and events[-1]["status"] == "ok"
     print("Installed wheel: C tracing, stdin, and trace invariants passed")
 
+    with TestClient(create_app()) as client:
+        session = client.post("/api/session").json()
+        with client.websocket_connect(f"/api/session/{session['id']}/ws") as socket:
+            socket.send_json({"type": "run", "language": "c",
+                              "source": ('#include <stdio.h>\n#include "MODULES/square.h"\n'
+                                         'int main(void) { printf("%d",square(5)); return 0; }\n'),
+                              "modules": {
+                                  "MODULES/square.h": "int square(int n);\n",
+                                  "MODULES/square.c": ('#include "square.h"\nint square(int n) {\n'
+                                                       ' int result=n*n;\n return result;\n}\n'),
+                              }})
+            header, events = None, []
+            for _ in range(4000):
+                message = socket.receive_json()
+                if message["type"] == "session":
+                    header = message
+                elif message["type"] == "events":
+                    events.extend(message["events"])
+                elif message["type"] == "error":
+                    raise AssertionError(message)
+                elif message["type"] == "complete":
+                    break
+            else:
+                raise AssertionError("C MODULES run never completed")
+        assert header is not None
+        trace = {"schema": header["schema"], "session": header["session"], "events": events}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+        assert {item["path"] for item in header["session"]["source_files"]} == {
+            "main.c", "MODULES/square.c", "MODULES/square.h"
+        }
+        assert any(event["t"] == "frame_push" and event.get("path") == "MODULES/square.c"
+                   and event["func"] == "square" for event in events)
+        assert "".join(event["text"] for event in events if event["t"] == "stdout") == "25"
+        print("Installed wheel: C MODULES compile/link and source-aware debugger frames passed")
+
 if shutil.which("g++") and shutil.which("gdb"):
     with TestClient(create_app()) as client:
         session = client.post("/api/session").json()

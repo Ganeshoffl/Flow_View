@@ -51,6 +51,43 @@ def trace_c(
     return process.returncode, lines[1:]
 
 
+def test_c_multi_file_links_and_steps_into_module_source(tmp_path: Path) -> None:
+    modules = tmp_path / "MODULES"
+    modules.mkdir()
+    (modules / "calculations.h").write_text("int square(int n);\n", encoding="utf-8", newline="\n")
+    (modules / "calculations.c").write_text(
+        '#include "calculations.h"\nint square(int n) {\n int result=n*n;\n return result;\n}\n',
+        encoding="utf-8", newline="\n",
+    )
+    source = ('#include <stdio.h>\n#include "MODULES/calculations.h"\n'
+              'int main(void) {\n int answer=square(5);\n printf("%d\\n",answer);\n return 0;\n}\n')
+    code, events = trace_c(tmp_path, source, "--modules-dir", "MODULES")
+    assert code == 0
+    assert "".join(e["text"] for e in events if e["t"] == "stdout") == "25\n"
+    assert any(e["t"] == "frame_push" and e["func"] == "square"
+               and e["path"] == "MODULES/calculations.c" for e in events)
+    assert any(e["t"] == "step_line" and e["path"] == "MODULES/calculations.c"
+               and e["line"] == 3 for e in events)
+    assert any(e["t"] == "var_set" and e["name"] == "result"
+               and e["value"] == {"prim": 25} for e in events)
+
+
+def test_c_module_cli_rejects_non_source_files_before_compilation(tmp_path: Path) -> None:
+    modules = tmp_path / "MODULES"
+    modules.mkdir()
+    (modules / "payload.txt").write_text("not C source", encoding="utf-8")
+    source = tmp_path / "main.c"
+    source.write_text("int main(void){return 0;}\n", encoding="utf-8")
+    process = subprocess.run(
+        [sys.executable, "-I", str(ROOT / "adapters/native/flow_view_native/cli.py"),
+         "--source", str(source), "--modules-dir", str(modules)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=10,
+    )
+    assert process.returncode == 2
+    assert "Invalid MODULES source file" in process.stderr
+    assert not process.stdout and not (tmp_path / "flow_view_program.exe").exists()
+
+
 @pytest.mark.parametrize(
     ("read", "expected"),
     [

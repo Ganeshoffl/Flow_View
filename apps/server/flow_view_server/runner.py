@@ -247,6 +247,7 @@ def _native_adapter(language: str, source_name: str, compiler: str) -> Adapter:
         script=cli,
         accepts=frozenset(
             {"--session-id", "--max-steps", "--wall-ms", "--memory-mb", "--output-bytes"}
+            | ({"--modules-dir"} if language == "c" else set())
         ),
     )
 
@@ -427,7 +428,7 @@ class Runner:
         if self.request.expand is not None and self.request.language not in {"python", "javascript"}:
             raise ValueError(f"{self.request.language} cannot expand collapsed loops yet.")
         modules = validate_workspace(self.request.language, self.request.modules)
-        if modules and self.request.language not in {"python", "javascript"}:
+        if modules and self.request.language not in {"python", "javascript", "c"}:
             raise ValueError(f"{self.request.language} workspace execution is not available yet.")
         self._workdir = tempfile.mkdtemp(prefix="flow_view_run_")
         limits = self.request.limits
