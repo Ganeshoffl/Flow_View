@@ -54,10 +54,11 @@ stay on your machine; there is no account or upload service. The current browser
 never execute it unless you deliberately press **Run again**. A large file can pause the tab while
 its trace is validated and indexed (a 19 MB, 100k-step import took ~4.5 s in headless Edge on Windows).
 
-### Edit Python, JavaScript and C MODULES files
+### Edit Python, JavaScript, C and C++ MODULES files
 
-The Run view has a **WORKSPACE / MODULES** explorer. Create or upload `.py`, `.js`, `.c` and
-`.h` source files, edit them in tabs, and use them from the main program. Python example:
+The Run view has a **WORKSPACE / MODULES** explorer. Create or upload `.py`, `.js`, `.c`,
+`.cpp`, `.cc`, `.h` and `.hpp` source files, edit them in tabs, and use them from the main program.
+Python example:
 
 ```python
 # MODULES/calculations.py: def square(n): return n * n
@@ -84,6 +85,11 @@ C compiles and links every supplied `.c` file; headers are resolved locally and 
 int main(void) { printf("%d", square(5)); return 0; }
 ```
 
+C++ compiles all supplied `.cpp` and `.cc` translation units with `-g -O0 -std=c++17`.
+The main file includes `"MODULES/math.hpp"`; a module source in the same directory can include
+`"math.hpp"`. Templates and inline class methods may live in the header, while non-inline methods
+are linked from the module source. GDB steps and reports them under their own file paths.
+
 Each run writes the files into a fresh temporary workspace and traces calls, lines, locals and
 exceptions under their own source paths. Python supports nested packages, imports between modules
 and ordinary standard-library imports without uploading standard-library files. JavaScript modules
@@ -94,8 +100,8 @@ safe relative `MODULES/` paths: at most 32 files, 256 KB each, 1 MB total. Missi
 are reported in the run. **Save workspace / Open workspace** use an editable `.fvworkspace.json` file;
 they are distinct from **Save session / Open session**, which preserve a recorded, non-executing trace
 and verify the SHA-256 of every bundled source before replay. The browser does not autosave unsaved
-edits; use Save workspace before closing the tab. C++ and Java MODULES files can be edited but
-multi-file execution for those adapters is **not yet available**; their single-file tracing is unchanged.
+edits; use Save workspace before closing the tab. Java MODULES files can be edited but
+multi-file Java compilation/tracing is **not yet available**; single-file Java tracing is unchanged.
 
 ### Inspect a folded loop
 
@@ -133,6 +139,8 @@ MODULES editing, imports, source navigation, reverse replay, save/reopen and inv
 file-aware playback, saved sessions and fold expansion in the same browser.
 `python scripts/verify-c-workspace.py http://127.0.0.1:7474` exercises C compilation, header
 resolution, module-frame navigation and saved-session replay.
+`python scripts/verify-cpp-workspace.py http://127.0.0.1:7474` checks C++ template/header
+traces, honest function-entry arguments, reversible playback and saved-session integrity.
 
 The development extra includes the HTTP client needed by recent Starlette TestClient releases. See
 `PROJECT_AUDIT.md` for measured gates.

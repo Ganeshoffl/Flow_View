@@ -6,6 +6,7 @@ import argparse
 import ast
 import hashlib
 import json
+import platform
 import re
 import shutil
 import subprocess
@@ -23,7 +24,8 @@ def workspace_sources(source: Path, modules_dir: str | None, language: str) -> l
     """Enumerate only bounded, adjacent user files before invoking a compiler or debugger."""
     if not modules_dir:
         return []
-    if language != "c":
+    allowed = {"c": {".c", ".h"}, "cpp": {".cpp", ".cc", ".h", ".hpp"}}.get(language)
+    if allowed is None:
         raise ValueError(f"{language} MODULES compilation is not available yet")
     root = source.parent.resolve()
     requested = Path(modules_dir)
@@ -45,7 +47,7 @@ def workspace_sources(source: Path, modules_dir: str | None, language: str) -> l
         if path.is_dir():
             continue
         stem = path.stem
-        if (not path.is_file() or path.suffix not in {".c", ".h"}
+        if (not path.is_file() or path.suffix not in allowed
                 or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", stem)
                 or relative.casefold() in seen):
             raise ValueError(f"Invalid MODULES source file: {relative}")
@@ -129,17 +131,19 @@ class Trace:
                 )
                 if signature:
                     function = signature.group(1)
-                declaration = re.match(
-                    r"\s*(?:(?:const|static|unsigned|signed)\s+)*"
-                    r"(?:int|long|short|float|double|char|struct\s+\w+|"
-                    r"[A-Za-z_]\w*(?:::\w+)*(?:<[^>]+>)?)\s*"
-                    r"[*&]?\s*(\w+)(?:\s*\[\s*\d+\s*\])?\s*(=)?",
-                    text,
-                )
-                if function and declaration:
-                    self.declarations.setdefault(
-                        (path, function, declaration.group(1)), (number, declaration.group(2) == "=")
+                for statement in text.split(";"):
+                    declaration = re.match(
+                        r"\s*(?:(?:const|static|unsigned|signed)\s+)*"
+                        r"(?:int|long|short|float|double|char|struct\s+\w+|"
+                        r"[A-Za-z_]\w*(?:::\w+)*(?:<[^>]+>)?)\s*"
+                        r"[*&]?\s*(\w+)(?:\s*\[\s*\d+\s*\])?\s*(=|\(|\{)?",
+                        statement,
                     )
+                    if function and declaration:
+                        self.declarations.setdefault(
+                            (path, function, declaration.group(1)),
+                            (number, declaration.group(2) is not None),
+                        )
             for number, text in enumerate(lines, 1):
                 if re.search(r"\b(?:while|for)\s*\(", text):
                     self.current_line = number
@@ -281,6 +285,82 @@ class Trace:
                 self.output_bytes += len(chunk.encode("utf-8"))
                 self.emit("stdout", text=chunk)
 
+    @staticmethod
+    def numeric_value(value: dict[str, Any]) -> int | None:
+        """Compare observed integer/pointer values without guessing their representation."""
+        primitive = value.get("prim")
+        if type(primitive) is int:
+            return primitive
+        address = value.get("addr")
+        if isinstance(address, str):
+            try:
+                return int(address, 16)
+            except ValueError:
+                return None
+        return None
+
+    def unchecked_prologue_args(
+        self, debugger: MIClient, entry: dict[str, Any], args: list[dict[str, Any]]
+    ) -> set[str]:
+        """Mark GDB argument slots that disagree with entry ABI registers before spill.
+
+        On Windows GDB can claim ``n=2111348256`` at the first instruction of
+        ``calculate(3)``: DWARF points at a stack home that the prologue has not written.
+        Never present that unrelated memory as a program value. Later source steps
+        observe the real argument normally. Only comparable integers/pointers can
+        disprove GDB's value; a floating argument is not compared to a GP register.
+        Register order here is specific to x86-64; on other architectures leave
+        GDB's observations untouched instead of guessing.
+        """
+        if (not args or str(entry.get("level")) != "0"
+                or platform.machine().lower() not in {"amd64", "x86_64"}):
+            return set()
+        selected, _ = debugger.command("-stack-select-frame 0")
+        if selected.name != "done":
+            return set()
+        disassembly, _ = debugger.command('-data-disassemble -s $pc -e "$pc+16" -- 0')
+        instructions = disassembly.value.get("asm_insns", []) if disassembly.name == "done" else []
+        if not isinstance(instructions, list) or not instructions:
+            return set()
+        first = instructions[0]
+        if str(first.get("offset")) != "0" or not re.match(r"(?:push|endbr)", first.get("inst", "")):
+            return set()
+        registers = (["$rcx", "$rdx", "$r8", "$r9"] if sys.platform == "win32"
+                     else ["$rdi", "$rsi", "$rdx", "$rcx", "$r8", "$r9"])
+        cache: dict[int, int | None] = {}
+
+        def register_at(position: int) -> int | None:
+            if position not in cache:
+                observed, _ = debugger.command(f'-data-evaluate-expression "{registers[position]}"')
+                cache[position] = (self.numeric_value(native_value(observed.value.get("value"),
+                                    self.source, "", 0)) if observed.name == "done" else None)
+            return cache[position]
+
+        def same_word(reported: int | None, register: int | None) -> bool:
+            if reported is None or register is None:
+                return False
+            if reported == register:
+                return True
+            return (reported < 0 and
+                    (register == reported + 2**64 or
+                     (-2**31 <= reported and register == reported + 2**32)))
+
+        # A large struct returned by value may occupy the first ABI register with a hidden
+        # result pointer. Shift only when the observed first argument matches register 1;
+        # otherwise do not guess a different calling convention.
+        first_arg = self.numeric_value(args[0]["value"])
+        shift = int(first_arg is not None and register_at(0) is not None
+                    and not same_word(first_arg, register_at(0))
+                    and same_word(first_arg, register_at(1)))
+        unreliable: set[str] = set()
+        for position, argument in enumerate(args[:len(registers) - shift]):
+            reported = self.numeric_value(argument["value"])
+            register = register_at(position + shift)
+            if reported is not None and register is not None and not same_word(reported, register):
+                argument["value"] = {"unavailable": "argument not yet placed in its debug location"}
+                unreliable.add(argument["name"])
+        return unreliable
+
     def inspect(self, debugger: MIClient, stopped: Record) -> bool:
         result, records = debugger.command("-stack-list-frames")
         self.output(records)
@@ -330,6 +410,7 @@ class Trace:
                 key: val for key, val in self.local_baselines.items() if key[0] != frame
             }
         self.frames = self.frames[:matched]
+        unreliable_by_frame: dict[int, set[str]] = {}
         for entry in active[matched:]:
             frame = self.next_frame
             self.next_frame += 1
@@ -352,6 +433,7 @@ class Trace:
                         for arg in arg_frames[0].get("args", [])
                         if "name" in arg
                     ]
+            unreliable_by_frame[frame] = self.unchecked_prologue_args(debugger, entry, args_list)
             payload: dict[str, Any] = {
                 "frame": frame,
                 "func": func,
@@ -439,6 +521,9 @@ class Trace:
                 if not name:
                     continue
                 raw_value = variable.get("value")
+                unstable = name in unreliable_by_frame.get(frame, set())
+                if unstable:
+                    raw_value = None
                 declaration = self.declarations.get((self.user_source(entry) or self.source,
                                                      entry.get("func", ""), name))
                 if declaration and name not in self.parameters.get(frame, set()):
@@ -454,7 +539,8 @@ class Trace:
                         if raw_value == self.local_baselines.get(key):
                             continue
                         self.initialized_locals.add(key)
-                value = native_value(raw_value, self.source, "", 0)
+                value = ({"unavailable": "argument not yet placed in its debug location"}
+                         if unstable else native_value(raw_value, self.source, "", 0))
                 type_name = ""
                 if self.language == "cpp" and "unavailable" in value and raw_value is not None:
                     typed, _ = debugger.command(f"-var-create - * {json.dumps(name)}")
@@ -1105,13 +1191,14 @@ class Trace:
         stack = [
             {
                 "func": item.get("func", "<unknown>"),
-                "path": self.source.name,
+                "path": self.display_for(item),
                 "line": int(item.get("line", 1)),
             }
             for item in entries
             if self.is_user_frame(item)
         ]
         line = stack[0]["line"] if stack else self.current_line
+        path = stack[0]["path"] if stack else self.display_paths[self.current_source]
         if operation == "catch" and (len(entries) < 2 or not self.is_user_frame(entries[1])):
             # A non-user catch may be std::terminate preparing an uncaught report.
             # Retain the thrown type until execution actually resumes in user source.
@@ -1138,7 +1225,7 @@ class Trace:
                 message="C++ exception thrown",
                 frame=self.current_frame,
                 line=line,
-                path=self.source.name,
+                path=path,
             )
             resume = "-exec-continue"  # __cxa_throw does not return to its caller.
         else:
@@ -1147,7 +1234,7 @@ class Trace:
                 handler_line=line,
                 frame=self.current_frame,
                 line=line,
-                path=self.source.name,
+                path=path,
             )
             self.pending_exception = None
             resume = "-exec-finish"
@@ -1392,7 +1479,9 @@ def run(args: argparse.Namespace) -> int:
                 "-fno-omit-frame-pointer",
                 *(["-std=c++17"] if args.language == "cpp" else []),
                 str(source),
-                *[str(path) for path in trace.module_files if path.suffix == ".c"],
+                *[str(path) for path in trace.module_files if path.suffix in (
+                    {".cpp", ".cc"} if args.language == "cpp" else {".c"}
+                )],
                 *(["-I", str(source.parent)] if trace.module_files else []),
                 "-o",
                 str(binary),
@@ -1611,7 +1700,7 @@ def run(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", required=True)
-    parser.add_argument("--modules-dir", help="bounded MODULES source/header directory beside main.c")
+    parser.add_argument("--modules-dir", help="bounded MODULES sources beside the entry file")
     parser.add_argument("--language", choices=("c", "cpp"))
     parser.add_argument("--session-id", default="local")
     parser.add_argument("--max-steps", type=int, default=200000)

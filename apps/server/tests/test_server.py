@@ -9,6 +9,7 @@ claiming support and failing later.
 from __future__ import annotations
 
 import hashlib
+import platform
 import sys
 from pathlib import Path
 from typing import Any
@@ -788,6 +789,219 @@ class TestCWorkspace:
                              modules={"MODULES/../../outside.c": "int x=1;"})
         assert result["errors"] and "MODULES" in result["errors"][0]["message"]
         assert not result["events"] and not result["header"]
+
+
+@pytest.mark.skipif(
+    not __import__("shutil").which("g++") or not __import__("shutil").which("gdb"),
+    reason="C++ MODULES requires G++ and GDB",
+)
+class TestCppWorkspace:
+    def test_links_cpp_cc_and_traces_template_header(self, client: Any) -> None:
+        source = ('#include <iostream>\n#include "MODULES/calculations.hpp"\n'
+                  '#include "MODULES/helpers.h"\nint main() {\n'
+                  ' int answer=math::square(3)+math::offset(3)+helper();\n'
+                  ' std::cout<<answer;\n return 0;\n}\n')
+        modules = {
+            "MODULES/calculations.hpp": ("namespace math {\n"
+                                         "template<class T> T square(T n) { return n*n; }\n"
+                                         "int offset(int n);\n}\n"),
+            "MODULES/calculations.cpp": ('#include "calculations.hpp"\n'
+                                         'namespace math { int offset(int n) {\n'
+                                         ' int result=n+1;\n return result;\n} }\n'),
+            "MODULES/helpers.h": "int helper();\n",
+            "MODULES/helpers.cc": '#include "helpers.h"\nint helper() {\n return 2;\n}\n',
+        }
+        result = run_program(client, source, language="cpp", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "15"
+        header = result["header"]["session"]
+        assert {f["path"] for f in header["source_files"]} == {"main.cpp", *modules}
+        for item in header["source_files"]:
+            text = source if item["path"] == "main.cpp" else modules[item["path"]]
+            assert item["sha256"] == hashlib.sha256(text.encode("utf-8")).hexdigest()
+        assert any(e["t"] == "frame_push" and e["func"].startswith("math::square")
+                   and e["path"] == "MODULES/calculations.hpp" for e in result["events"])
+        assert any(e["t"] == "frame_push" and e["func"] == "math::offset"
+                   and e["path"] == "MODULES/calculations.cpp" for e in result["events"])
+        assert any(e["t"] == "frame_push" and e["func"] == "helper"
+                   and e["path"] == "MODULES/helpers.cc" for e in result["events"])
+        assert any(e["t"] == "var_set" and e["name"] == "result"
+                   and e["value"] == {"prim": 4} for e in result["events"])
+        trace = {"schema": result["header"]["schema"], "session": header,
+                 "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+    def test_crlf_cpp_and_header_hashes_preserve_exact_bytes(self, client: Any) -> None:
+        source = ('#include <iostream>\r\n#include "MODULES/square.hpp"\r\n'
+                  'int main(){std::cout<<square(5);return 0;}\r\n')
+        modules = {
+            "MODULES/square.hpp": "int square(int n);\r\n",
+            "MODULES/square.cc": ('#include "square.hpp"\r\n'
+                                  'int square(int n){return n*n;}\r\n'),
+        }
+        result = run_program(client, source, language="cpp", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "25"
+        for item in result["header"]["session"]["source_files"]:
+            text = source if item["path"] == "main.cpp" else modules[item["path"]]
+            assert item["sha256"] == hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def test_function_entry_does_not_fabricate_unspilled_argument(self, client: Any) -> None:
+        source = ('#include <iostream>\n#include "MODULES/calc.hpp"\n'
+                  'int main(){std::cout<<calculate(3);return 0;}\n')
+        modules = {
+            "MODULES/calc.hpp": "int calculate(int n);\n",
+            "MODULES/calc.cpp": ('#include "calc.hpp"\nint calculate(int n){\n'
+                                 ' int result=n*n;\n return result;\n}\n'),
+        }
+        result = run_program(client, source, language="cpp", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "9"
+        frame = next(e for e in result["events"] if e["t"] == "frame_push"
+                     and e["func"] == "calculate")
+        observed = frame["args"][0]["value"]
+        assert observed == {"prim": 3} or "unavailable" in observed, observed
+        values = [e["value"] for e in result["events"] if e["t"] == "var_set"
+                  and e["frame"] == frame["frame"] and e["name"] == "n"]
+        assert values and all(value == {"prim": 3} or "unavailable" in value for value in values)
+        assert {"prim": 3} in values, "the real argument must become visible after the prologue"
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_direct_initialized_objects_wait_for_their_declaration(self, client: Any) -> None:
+        source = ('#include <iostream>\n#include "MODULES/node.hpp"\n'
+                  'int main() { std::cout<<calculate(3); return 0; }\n')
+        modules = {
+            "MODULES/node.hpp": ('template<class T> T square(T n) { return n*n; }\n'
+                                 'struct Node { int value; Node *next;\n'
+                                 ' Node(int n):value(n),next(nullptr){}\n'
+                                 ' int sum() const { return value+(next?next->value:0); }\n};\n'
+                                 'int calculate(int n);\n'),
+            "MODULES/node.cpp": ('#include "node.hpp"\nint calculate(int n) {\n'
+                                 ' Node a(n); Node b(square(n));\n'
+                                 ' a.next=&b;\n return a.sum();\n}\n'),
+        }
+        result = run_program(client, source, language="cpp", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "12"
+        frame = next(e["frame"] for e in result["events"] if e["t"] == "frame_push"
+                     and e["func"] == "calculate")
+        declared = next(e["seq"] for e in result["events"] if e["t"] == "step_line"
+                        and e.get("frame") == frame and e.get("line") == 4)
+        assert all(e["seq"] > declared for e in result["events"] if e["t"] == "var_set"
+                   and e["frame"] == frame and e["name"] in {"a", "b"})
+        assert any(e["t"] == "var_set" and e["name"] == "b" and e["frame"] == frame
+                   for e in result["events"])
+        if sys.platform == "win32" and platform.machine().lower() in {"amd64", "x86_64"}:
+            constructors = [e for e in result["events"] if e["t"] == "frame_push"
+                            and e["func"] == "Node::Node"]
+            assert [next(arg["value"] for arg in e["args"] if arg["name"] == "n")
+                    for e in constructors] == [{"prim": 3}, {"prim": 9}]
+
+    def test_class_heap_links_and_vector_survive_module_boundary(self, client: Any) -> None:
+        source = ('#include <iostream>\n#include "MODULES/node.hpp"\n'
+                  'int main() { std::cout<<build_value(2); return 0; }\n')
+        modules = {
+            "MODULES/node.hpp": ('struct Node {\n int value; Node *next;\n'
+                                 ' Node(int n):value(n),next(nullptr){}\n'
+                                 ' int sum() const { return value+(next?next->value:0); }\n};\n'
+                                 'int build_value(int n);\n'),
+            "MODULES/node.cpp": ('#include <vector>\n#include "node.hpp"\n'
+                                 'int build_value(int n) {\n Node *a=new Node(n);\n'
+                                 ' Node *b=new Node(n+1);\n a->next=b;\n'
+                                 ' std::vector<int> values={a->value,b->value};\n'
+                                 ' int result=a->sum()+values[0];\n'
+                                 ' delete b; delete a;\n return result;\n}\n'),
+        }
+        result = run_program(client, source, language="cpp", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "7"
+        assert any(e["t"] == "frame_push" and e["func"] == "build_value"
+                   and e["path"] == "MODULES/node.cpp" for e in result["events"])
+        assert any(e["t"] == "frame_push" and e["func"].startswith("Node::sum")
+                   and e["path"] == "MODULES/node.hpp" for e in result["events"])
+        assert len([e for e in result["events"] if e["t"] == "mem_alloc"]) == 2
+        assert any(e["t"] == "obj_set" and e["value"].get("ref") for e in result["events"])
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+    def test_exceptions_point_to_the_module_and_catching_source(self, client: Any) -> None:
+        modules = {
+            "MODULES/errors.hpp": "int fail();\n",
+            "MODULES/errors.cpp": ('#include <stdexcept>\n#include "errors.hpp"\n'
+                                   'int fail() { throw std::runtime_error("module failure"); }\n'),
+        }
+        source = ('#include <iostream>\n#include <stdexcept>\n#include "MODULES/errors.hpp"\n'
+                  'int main() { try { fail(); } catch(const std::runtime_error&) '
+                  '{ std::cout<<"caught"; } return 0; }\n')
+        result = run_program(client, source, language="cpp", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "caught"
+        assert any(e["t"] == "exception_raise" and e["path"] == "MODULES/errors.cpp"
+                   for e in result["events"])
+        assert any(e["t"] == "exception_catch" and e["path"] == "main.cpp"
+                   for e in result["events"])
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_uncaught_module_exception_retains_file_aware_stack(self, client: Any) -> None:
+        modules = {
+            "MODULES/errors.hpp": "int fail();\n",
+            "MODULES/errors.cpp": ('#include <stdexcept>\n#include "errors.hpp"\n'
+                                   'int fail() { throw std::runtime_error("module failure"); }\n'),
+        }
+        source = '#include "MODULES/errors.hpp"\nint main() { return fail(); }\n'
+        result = run_program(client, source, language="cpp", modules=modules)
+        assert not result["errors"], result["errors"]
+        uncaught = next(e for e in result["events"] if e["t"] == "exception_uncaught")
+        assert any(frame["path"] == "MODULES/errors.cpp" for frame in uncaught["stack"])
+        assert result["events"][-1]["status"] == "error"
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+    def test_module_step_limit_keeps_valid_partial_trace(self, client: Any) -> None:
+        modules = {
+            "MODULES/loop.hpp": "int run();\n",
+            "MODULES/loop.cpp": ('#include "loop.hpp"\nint run() {\n int n=0;\n'
+                                 ' while(true) {\n  n+=1;\n }\n}\n'),
+        }
+        result = run_program(client, '#include "MODULES/loop.hpp"\nint main(){return run();}\n',
+                             language="cpp", modules=modules, limits={"max_steps": 100})
+        assert not result["errors"], result["errors"]
+        assert any(e["t"] == "step_line" and e["path"] == "MODULES/loop.cpp"
+                   for e in result["events"])
+        assert result["events"][-1]["status"] == "step_limit"
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_module_cin_keeps_input_and_file_attribution(self, client: Any) -> None:
+        modules = {
+            "MODULES/read.hpp": "int read_number();\n",
+            "MODULES/read.cc": ('#include <iostream>\n#include "read.hpp"\n'
+                                'int read_number() { int n=0; std::cin>>n; return n; }\n'),
+        }
+        source = ('#include <iostream>\n#include "MODULES/read.hpp"\n'
+                  'int main() { std::cout<<read_number()*2; return 0; }\n')
+        result = run_program(client, source, language="cpp", modules=modules, stdin="21\n")
+        assert not result["errors"], result["errors"]
+        assert [e["text"] for e in result["events"] if e["t"] == "stdin_response"] == ["21"]
+        assert any(e["t"] == "stdin_request" and e["path"] == "MODULES/read.cc"
+                   for e in result["events"])
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "42"
+
+    def test_invalid_or_missing_module_is_reported_before_execution(self, client: Any) -> None:
+        rejected = run_program(client, "int main(){return 0;}\n", language="cpp",
+                               modules={"MODULES/../outside.cpp": "int x=1;"})
+        assert rejected["errors"] and "MODULES" in rejected["errors"][0]["message"]
+        assert not rejected["header"] and not rejected["events"]
+        missing = run_program(client, '#include "MODULES/missing.hpp"\nint main(){return 0;}\n',
+                              language="cpp", modules={"MODULES/other.cc": "int other(){return 1;}\n"})
+        assert not missing["errors"]
+        assert any(e["t"] == "note" and "missing.hpp" in e["text"]
+                   for e in missing["events"])
+        assert missing["events"][-1]["status"] == "error"
 
 
 class TestPythonWorkspace:

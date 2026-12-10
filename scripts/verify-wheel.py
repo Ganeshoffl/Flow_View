@@ -256,6 +256,47 @@ if shutil.which("g++") and shutil.which("gdb"):
     assert events[-1]["t"] == "run_end" and events[-1]["status"] == "ok"
     print("Installed wheel: C++ tracing, cin, and trace invariants passed")
 
+    with TestClient(create_app()) as client:
+        session = client.post("/api/session").json()
+        with client.websocket_connect(f"/api/session/{session['id']}/ws") as socket:
+            socket.send_json({"type": "run", "language": "cpp",
+                              "source": ('#include <iostream>\n#include "MODULES/math.hpp"\n'
+                                         '#include "MODULES/extra.h"\n'
+                                         'int main(){std::cout<<square(5)+offset(5)+extra();return 0;}\n'),
+                              "modules": {
+                                  "MODULES/math.hpp": ('template<class T> T square(T n){return n*n;}\n'
+                                                       'int offset(int n);\n'),
+                                  "MODULES/math.cpp": ('#include "math.hpp"\n'
+                                                       'int offset(int n){return n+1;}\n'),
+                                  "MODULES/extra.h": "int extra();\n",
+                                  "MODULES/extra.cc": '#include "extra.h"\nint extra(){return 2;}\n',
+                              }})
+            header, events = None, []
+            for _ in range(4000):
+                message = socket.receive_json()
+                if message["type"] == "session":
+                    header = message
+                elif message["type"] == "events":
+                    events.extend(message["events"])
+                elif message["type"] == "error":
+                    raise AssertionError(message)
+                elif message["type"] == "complete":
+                    break
+            else:
+                raise AssertionError("C++ MODULES run never completed")
+        assert header is not None
+        trace = {"schema": header["schema"], "session": header["session"], "events": events}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+        assert {f["path"] for f in header["session"]["source_files"]} == {
+            "main.cpp", "MODULES/math.hpp", "MODULES/math.cpp", "MODULES/extra.h", "MODULES/extra.cc"
+        }
+        for function, path in (("square", "MODULES/math.hpp"),
+                               ("offset", "MODULES/math.cpp"), ("extra", "MODULES/extra.cc")):
+            assert any(e["t"] == "frame_push" and function in e["func"] and e["path"] == path
+                       for e in events), (function, path)
+        assert "".join(e["text"] for e in events if e["t"] == "stdout") == "33"
+        print("Installed wheel: C++ MODULES cpp/cc, headers and template frames passed")
+
 assert java_adapter_source() == site / "flow_view_server" / "java" / "FlowViewJdi.java"
 if shutil.which("java") and shutil.which("javac"):
     with TestClient(create_app()) as client:

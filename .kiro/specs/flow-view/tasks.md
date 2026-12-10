@@ -325,9 +325,10 @@ native adapters remain single-file.
       Linux CI `46281661613` passed.
 - [x] JavaScript relative ESM imports, file-aware tracing and replay: `3753185`, Windows
       browser/wheel/full gates and Linux CI run `46707680387` passed.
-- [~] C `.c`/`.h` compilation/linking and debugger source paths: Windows native/server/browser,
-      final full regression and installed-wheel gates pass; commit/push and Linux CI pending.
-- [ ] C++ `.cpp`/`.cc` plus local header compilation, linking and debugger cross-file stepping.
+- [x] C `.c`/`.h` compilation/linking and debugger source paths: `f6dc44e`, Windows
+      native/server/browser/wheel/full gates and Linux CI run `47678094580` passed.
+- [~] C++ `.cpp`/`.cc` plus local header compilation, linking and debugger cross-file stepping:
+      Windows native/server/browser/wheel and final full gates pass; Linux CI pending.
 - [ ] Java multi-source compilation, packages/classes and JDI cross-file stepping.
 - [ ] Professional repository cleanup only after files are proven unnecessary.
 
