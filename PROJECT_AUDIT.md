@@ -44,6 +44,8 @@ Authoritative sources: `README.md`, `.kiro/specs/flow-view/{requirements,design,
 - Java MODULES documentation checkpoint `8b2db65e94b910062d0dcd760f644f07b041b533` matched the remote and passed Linux CI run `49139041772` on 2026-12-13.
 - Post-MODULES cleanup (2026-12-13, local): README now names all five supported workspace languages and shows a Java package example; audit package path and historical-plan framing are corrected. The cross-verification shell script includes native/Java tests and no duplicate schema check. Three legacy `ab` browser gates use distinct temporary screenshot directories rather than a nonexistent fixed sandbox path. All four scripts pass `bash -n` and the patch passes `git diff --check`; the complete sequential schema/typecheck/build, Python/native/Java/server suite (two symlink-permission skips), 80/80 corpus, backend comparison, 1732/1732 Vitest and web build pass. The `ab` executable is unavailable here, so their browser paths are not claimed to have run. Narration source fixtures and generated schema artifacts were preserved without deletion because they are not proven unnecessary. Full Ruff/formatting remain a measured, separate backlog rather than an untested mass rewrite.
 
+- Cleanup checkpoint `33c58f1a705057cff9c4c96a14a9ffbac4f13214` matched the remote and passed Linux CI run `49141281178` on 2026-12-13. No tracked files were removed; the legacy `ab` browser harness and broad lint/formatting backlog remain separately open.
+
 ## Requirement-to-implementation matrix
 
 Statuses indicate verified behavior in this Windows environment, not promises in source comments. A row marked Partial may contain substantial working code.

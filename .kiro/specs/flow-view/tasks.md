@@ -332,7 +332,8 @@ all five languages pass their remote CI gates.
 - [x] Java multi-source compilation, packages/classes and JDI cross-file stepping: Windows direct,
       server, browser, wheel and full gates passed 2026-12-13; after correcting a symlink-test
       diagnostic expectation, `6820300` matched remote and Linux CI `49138114085` passed.
-- [ ] Professional repository cleanup only after files are proven unnecessary.
+- [x] Professional repository cleanup: `33c58f1` corrected stale docs/verification paths
+      without deleting unproven files; local full gates and Linux CI `49141281178` passed.
 
 **Each language gate:** workspace security and persistence, real import/compilation, valid per-file
 trace, forward/inverse replay, browser and installed-wheel checks, remote hash and Linux CI.
