@@ -121,7 +121,7 @@ def test_java_workspace_rejects_symlink_direct_invocation(tmp_path: Path) -> Non
         timeout=60,
     )
     assert result.returncode != 0
-    assert "MODULES" in result.stderr and "symbolic" in result.stderr.lower()
+    assert "MODULES cannot contain symlinks or escaped files" in result.stderr
     assert not result.stdout
 
 
