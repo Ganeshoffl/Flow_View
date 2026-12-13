@@ -159,8 +159,9 @@ else
   printf '  ok    %s\n' "jumping to a change moves the playhead"
 fi
 
-mkdir -p /projects/sandbox/.kiro/artifacts/screenshots
-ab screenshot /projects/sandbox/.kiro/artifacts/screenshots/20260926-narration.png 2>&1 | tail -1
+SCREENSHOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fv-narration-screenshots.XXXXXX")"
+ab screenshot "$SCREENSHOT_DIR/narration.png" 2>&1 | tail -1
+printf 'screenshot: %s\n' "$SCREENSHOT_DIR/narration.png"
 
 echo
 errors="$(ab_errors)"

@@ -245,8 +245,9 @@ METRICS="$(ab_eval "(() => [...document.querySelectorAll('.fv-metric')].map(m =>
 echo "  $METRICS"
 expect "metrics are counted"            "assignments=[1-9]"           "$METRICS"
 
-mkdir -p "$ROOT/.kiro/artifacts/screenshots"
-ab screenshot "/projects/sandbox/.kiro/artifacts/screenshots/20260926-live-run.png" 2>&1 | tail -1
+SCREENSHOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fv-live-screenshots.XXXXXX")"
+ab screenshot "$SCREENSHOT_DIR/live-run.png" 2>&1 | tail -1
+printf 'screenshot: %s\n' "$SCREENSHOT_DIR/live-run.png"
 
 echo
 errors="$(ab_errors)"

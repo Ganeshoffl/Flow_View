@@ -1,5 +1,9 @@
 # Flow_View implementation plan
 
+**Historical sequencing document:** the language and MODULES milestones below have since passed their
+Windows and Linux CI gates. Use `TASK_TRACKER.md` and `PROJECT_AUDIT.md` for current status and open
+roadmap items; the numbered milestones remain here to explain the original dependency order.
+
 Read `PROJECT_AUDIT.md` for the evidence matrix and `.kiro/specs/flow-view/tasks.md` for the original phase gates. Preserve the existing React/Vite + FastAPI + shared Universal Trace architecture. ADRs in `docs/decisions/` govern conflicting older design text. Every gate requires valid observed traces, reversible replay, tests, a build, and (when possible) live visualization; do not replace observations with simulated events.
 
 ## Milestones, in dependency order

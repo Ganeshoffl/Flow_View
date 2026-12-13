@@ -41,6 +41,9 @@ Authoritative sources: `README.md`, `.kiro/specs/flow-view/{requirements,design,
 
 - Java MODULES Linux gate (2026-12-13): corrected symlink-test assertion in `6820300910815754f193749706e1d314864b60ed` matched `git ls-remote`; GitHub Actions run `49138114085` completed **success**. Five-language MODULES execution, replay and installed-wheel checks pass on the tested Windows/Linux platforms. macOS and adversarial isolation are not claimed.
 
+- Java MODULES documentation checkpoint `8b2db65e94b910062d0dcd760f644f07b041b533` matched the remote and passed Linux CI run `49139041772` on 2026-12-13.
+- Post-MODULES cleanup (2026-12-13, local): README now names all five supported workspace languages and shows a Java package example; audit package path and historical-plan framing are corrected. The cross-verification shell script includes native/Java tests and no duplicate schema check. Three legacy `ab` browser gates use distinct temporary screenshot directories rather than a nonexistent fixed sandbox path. All four scripts pass `bash -n` and the patch passes `git diff --check`; the complete sequential schema/typecheck/build, Python/native/Java/server suite (two symlink-permission skips), 80/80 corpus, backend comparison, 1732/1732 Vitest and web build pass. The `ab` executable is unavailable here, so their browser paths are not claimed to have run. Narration source fixtures and generated schema artifacts were preserved without deletion because they are not proven unnecessary. Full Ruff/formatting remain a measured, separate backlog rather than an untested mass rewrite.
+
 ## Requirement-to-implementation matrix
 
 Statuses indicate verified behavior in this Windows environment, not promises in source comments. A row marked Partial may contain substantial working code.
@@ -57,7 +60,7 @@ Statuses indicate verified behavior in this Windows environment, not promises in
 | C actual debugger trace | `adapters/native/flow_view_native/`, GDB/MI3, server runner | Complete | 15/15 applicable cases, real Edge heap/timeline/input and wheel run pass on Windows; Linux/macOS, wider structures and limits remain open |
 | C++ actual debugger trace | shared `flow_view_native` GDB/MI3, server runner | Complete | Windows 16/16 applicable corpus, class/vector/heap/input Edge and wheel checks pass; Linux CI, macOS and map entry enumeration open |
 | Java actual JDI trace | `adapters/java/FlowViewJdi.java`, JDI/JDWP, server runner | Complete | Windows 16/16 applicable Java corpus, wheel, BST browser/input replay and Linux CI pass; macOS and bounded heap-inspection limits remain open |
-| Structure inference, confidence, override | `packages/structure-inference/` and UI | Partial | Browser confirmation, ambiguous graphs and cross-language runtime evidence |
+| Structure inference, confidence, override | `packages/inference/` and UI | Partial | Browser confirmation, ambiguous graphs and cross-language runtime evidence |
 | Narration and metrics | `packages/narration/`, UI | Partial | Audit observable comparisons/swaps and test across adapters |
 | Source/stack/heap/timeline views | `apps/web/`, `packages/renderers/` | Partial | 18 browser fixture replay gates and live Python recursion pass; all-language visualization pending |
 | Playback/seek and history | `packages/trace-store/`, `apps/web/` | Partial | 100k cold store seek <50 ms passes; browser first jump 61 ms and import responsiveness open |

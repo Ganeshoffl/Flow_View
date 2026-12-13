@@ -54,10 +54,10 @@ stay on your machine; there is no account or upload service. The current browser
 never execute it unless you deliberately press **Run again**. A large file can pause the tab while
 its trace is validated and indexed (a 19 MB, 100k-step import took ~4.5 s in headless Edge on Windows).
 
-### Edit Python, JavaScript, C and C++ MODULES files
+### Edit Python, JavaScript, C, C++ and Java MODULES files
 
 The Run view has a **WORKSPACE / MODULES** explorer. Create or upload `.py`, `.js`, `.c`,
-`.cpp`, `.cc`, `.h` and `.hpp` source files, edit them in tabs, and use them from the main program.
+`.cpp`, `.cc`, `.h`, `.hpp` and `.java` source files, edit them in tabs, and use them from the main program.
 Python example:
 
 ```python
@@ -89,6 +89,11 @@ C++ compiles all supplied `.cpp` and `.cc` translation units with `-g -O0 -std=c
 The main file includes `"MODULES/math.hpp"`; a module source in the same directory can include
 `"math.hpp"`. Templates and inline class methods may live in the header, while non-inline methods
 are linked from the module source. GDB steps and reports them under their own file paths.
+
+Java compiles each supplied `.java` file alongside `Main.java`. For example, put
+`package MODULES; public class Calculations { public static int square(int n) { return n*n; } }`
+in `MODULES/Calculations.java`, then use `import MODULES.Calculations;` from `Main.java`.
+Nested package directories work as well; JDI attributes module calls and steps to their source files.
 
 Each run writes the files into a fresh temporary workspace and traces calls, lines, locals and
 exceptions under their own source paths. Python supports nested packages, imports between modules

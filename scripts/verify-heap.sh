@@ -209,7 +209,7 @@ ab_eval "(() => {
 # Back out of raw mode, or every screenshot below shows it.
 ab_click 'button.fv-mini' || fail "raw mode: could not turn off"
 
-mkdir -p /projects/sandbox/.kiro/artifacts/screenshots
+SCREENSHOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fv-heap-screenshots.XXXXXX")"
 echo
 echo "=== screenshots ==="
 run_program "${TREE}root = T(8)
@@ -218,12 +218,13 @@ root.right = T(10)
 root.left.left = T(1)
 root.left.right = T(6)
 " "bst screenshot"
-ab screenshot /projects/sandbox/.kiro/artifacts/screenshots/20260926-heap-bst.png 2>&1 | tail -1
+ab screenshot "$SCREENSHOT_DIR/heap-bst.png" 2>&1 | tail -1
 run_program "${NODE}head = Node(1)
 head.next = Node(2)
 head.next.next = Node(3)
 " "list screenshot"
-ab screenshot /projects/sandbox/.kiro/artifacts/screenshots/20260926-heap-list.png 2>&1 | tail -1
+ab screenshot "$SCREENSHOT_DIR/heap-list.png" 2>&1 | tail -1
+printf 'screenshots: %s\n' "$SCREENSHOT_DIR"
 
 echo
 errors="$(ab_errors)"

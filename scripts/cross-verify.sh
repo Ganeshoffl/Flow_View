@@ -53,11 +53,12 @@ export PYTHONPATH="$ROOT/packages/trace-schema/python:$ROOT/adapters/python:$ROO
 
 heading "1. the contract"
 run "schema artifacts are current" pnpm schema:check
-run "generated types match the model" "$PY" packages/trace-schema/generate.py --check
 
-heading "2. python"
+heading "2. python and debugger adapters"
 run "schema validator" "$PY" -m pytest packages/trace-schema/python/tests -q
-run "tracer" "$PY" -m pytest adapters/python/tests -q
+run "python tracer" "$PY" -m pytest adapters/python/tests -q
+run "native GDB adapters" "$PY" -m pytest adapters/native/tests -q
+run "Java JDI adapter" "$PY" -m pytest adapters/java/tests -q
 run "server" "$PY" -m pytest apps/server/tests -q
 run "backend agreement" "$PY" -m pytest conformance/tests -q
 
