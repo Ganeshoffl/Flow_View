@@ -317,8 +317,8 @@ language its toolchain supports. The Lite zip works offline with no install.
 ## Priority addendum — UI and MODULES (requested 2026-11-29)
 
 Multi-file projects were moved out of Deferred by the user's newer priority; the original
-single-file language and Lite gates remain valid. Do not claim the whole MODULES milestone while
-native adapters remain single-file.
+single-file language and Lite gates remain valid. Do not claim the whole MODULES milestone until
+all five languages pass their remote CI gates.
 
 - [x] Responsive UI alignment at five viewports: `433ab9c`, Linux CI `46251748313` passed.
 - [x] Bounded shared workspace/file explorer, per-file trace paths and Python imports: `9491482`,
@@ -327,9 +327,10 @@ native adapters remain single-file.
       browser/wheel/full gates and Linux CI run `46707680387` passed.
 - [x] C `.c`/`.h` compilation/linking and debugger source paths: `f6dc44e`, Windows
       native/server/browser/wheel/full gates and Linux CI run `47678094580` passed.
-- [~] C++ `.cpp`/`.cc` plus local header compilation, linking and debugger cross-file stepping:
-      Windows native/server/browser/wheel and final full gates pass; Linux CI pending.
-- [ ] Java multi-source compilation, packages/classes and JDI cross-file stepping.
+- [x] C++ `.cpp`/`.cc` plus local header compilation, linking and debugger cross-file stepping:
+      `c430ea8`, Windows native/server/browser/wheel/full and Linux CI `48605206739` passed.
+- [ ] Java multi-source compilation, packages/classes and JDI cross-file stepping: Windows direct,
+      server, browser, wheel and full gates passed 2026-12-13; remote SHA and Linux CI pending.
 - [ ] Professional repository cleanup only after files are proven unnecessary.
 
 **Each language gate:** workspace security and persistence, real import/compilation, valid per-file

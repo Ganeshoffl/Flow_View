@@ -100,8 +100,10 @@ safe relative `MODULES/` paths: at most 32 files, 256 KB each, 1 MB total. Missi
 are reported in the run. **Save workspace / Open workspace** use an editable `.fvworkspace.json` file;
 they are distinct from **Save session / Open session**, which preserve a recorded, non-executing trace
 and verify the SHA-256 of every bundled source before replay. The browser does not autosave unsaved
-edits; use Save workspace before closing the tab. Java MODULES files can be edited but
-multi-file Java compilation/tracing is **not yet available**; single-file Java tracing is unchanged.
+edits; use Save workspace before closing the tab. Java workspaces compile multiple `.java` files
+with packages/imports, and JDI traces module calls, lines, variables, exceptions and input under
+their recorded source paths. Compilation uses the installed JDK; source-file Java execution still
+works without a workspace.
 
 ### Inspect a folded loop
 
@@ -141,6 +143,8 @@ file-aware playback, saved sessions and fold expansion in the same browser.
 resolution, module-frame navigation and saved-session replay.
 `python scripts/verify-cpp-workspace.py http://127.0.0.1:7474` checks C++ template/header
 traces, honest function-entry arguments, reversible playback and saved-session integrity.
+`python scripts/verify-java-workspace.py http://127.0.0.1:7474` checks packaged imports,
+module-to-module calls, source-aware JDI playback and both saved file formats on a phone viewport.
 
 The development extra includes the HTTP client needed by recent Starlette TestClient releases. See
 `PROJECT_AUDIT.md` for measured gates.

@@ -1,4 +1,4 @@
-"""Smoke-test installed JavaScript, C, C++ and Java adapters outside the checkout."""
+"""Smoke-test installed adapters and MODULES workspaces outside the checkout."""
 
 from __future__ import annotations
 
@@ -328,3 +328,45 @@ if shutil.which("java") and shutil.which("javac"):
     assert "".join(event["text"] for event in events if event["t"] == "stdout") == "Ada\n"
     assert events[-1]["t"] == "run_end" and events[-1]["status"] == "ok"
     print("Installed wheel: Java JDI tracing, stdin, and trace invariants passed")
+
+    with TestClient(create_app()) as client:
+        session = client.post("/api/session").json()
+        with client.websocket_connect(f"/api/session/{session['id']}/ws") as socket:
+            socket.send_json({
+                "type": "run", "language": "java",
+                "source": ('package demo;\nimport MODULES.nested.Calculations;\n'
+                           'public class Main {\n public static void main(String[] args) {\n'
+                           '  System.out.println(Calculations.square(5));\n }\n}\n'),
+                "modules": {
+                    "MODULES/nested/Calculations.java": (
+                        'package MODULES.nested;\npublic class Calculations {\n'
+                        ' public static int square(int n) {\n'
+                        '  int result=n*n;\n  return result;\n }\n}\n'),
+                },
+            })
+            header, events = None, []
+            for _ in range(4000):
+                message = socket.receive_json()
+                if message["type"] == "session":
+                    header = message
+                elif message["type"] == "events":
+                    events.extend(message["events"])
+                elif message["type"] == "error":
+                    raise AssertionError(message)
+                elif message["type"] == "complete":
+                    break
+            else:
+                raise AssertionError("Java MODULES run never completed")
+        assert header is not None
+        trace = {"schema": header["schema"], "session": header["session"], "events": events}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+        assert {item["path"] for item in header["session"]["source_files"]} == {
+            "Main.java", "MODULES/nested/Calculations.java"
+        }
+        assert any(e["t"] == "frame_push" and e.get("path") == "MODULES/nested/Calculations.java"
+                   and e["func"] == "square" for e in events)
+        assert any(e["t"] == "step_line" and e.get("path") == "MODULES/nested/Calculations.java"
+                   for e in events)
+        assert "".join(e["text"] for e in events if e["t"] == "stdout") == "25\n"
+        assert events[-1]["status"] == "ok"
+        print("Installed wheel: Java MODULES packaged import and source-aware JDI frames passed")

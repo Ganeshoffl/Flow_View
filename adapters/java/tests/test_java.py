@@ -31,11 +31,16 @@ def trace_java(
     memory_mb: int = 512,
     output_bytes: int = 1048576,
     wall_ms: int = 30000,
+    modules: dict[str, str] | None = None,
 ) -> list[dict]:
     program = tmp_path / "Main.java"
     program.write_text(source, encoding="utf-8")
-    result = subprocess.run(
-        [
+    if modules:
+        for relative, text in modules.items():
+            path = tmp_path / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
+    args = [
             "java",
             "--add-modules",
             "jdk.jdi",
@@ -52,7 +57,11 @@ def trace_java(
             str(output_bytes),
             "--wall-ms",
             str(wall_ms),
-        ],
+        ]
+    if modules:
+        args.extend(["--modules-dir", str(tmp_path / "MODULES")])
+    result = subprocess.run(
+        args,
         input=stdin,
         cwd=tmp_path,
         capture_output=True,
@@ -66,6 +75,74 @@ def trace_java(
     assert validate_trace(trace).valid, validate_trace(trace).describe()
     assert check_trace_invariants(trace).valid, check_trace_invariants(trace).describe()
     return records[1:]
+
+
+def test_java_workspace_package_import_traces_both_files(tmp_path: Path) -> None:
+    events = trace_java(
+        tmp_path,
+        "import MODULES.Calculations;\npublic class Main {\n"
+        "public static void main(String[] args) {\n"
+        "System.out.println(Calculations.square(5));\n}\n}\n",
+        modules={
+            "MODULES/Calculations.java": "package MODULES;\npublic class Calculations {\n"
+            "public static int square(int n) {\nint result=n*n;\nreturn result;\n}\n}\n",
+        },
+    )
+    assert events[-1]["status"] == "ok"
+    assert "".join(e["text"] for e in events if e["t"] == "stdout") == "25\n"
+    assert any(
+        e["t"] == "frame_push" and e["func"] == "square" and e["path"] == "MODULES/Calculations.java"
+        for e in events
+    )
+    assert any(
+        e["t"] == "step_line" and e["path"] == "MODULES/Calculations.java" for e in events
+    )
+
+
+def test_java_workspace_rejects_symlink_direct_invocation(tmp_path: Path) -> None:
+    """The adapter enforces its own filesystem boundary, even without the server."""
+    program = tmp_path / "Main.java"
+    program.write_text("public class Main { public static void main(String[] a) {} }", encoding="utf-8")
+    module_dir = tmp_path / "MODULES"
+    module_dir.mkdir()
+    outside = tmp_path / "outside.java"
+    outside.write_text("class Outside {}", encoding="utf-8")
+    try:
+        (module_dir / "Outside.java").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("Creating symlinks requires OS permission")
+    result = subprocess.run(
+        ["java", "--add-modules", "jdk.jdi", "--source", "11",
+         str(ROOT / "adapters/java/FlowViewJdi.java"), "--source", str(program),
+         "--modules-dir", str(module_dir)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert "MODULES" in result.stderr and "symbolic" in result.stderr.lower()
+    assert not result.stdout
+
+
+def test_java_workspace_rejects_unlisted_source_direct_invocation(tmp_path: Path) -> None:
+    program = tmp_path / "Main.java"
+    program.write_text("public class Main { public static void main(String[] a) {} }", encoding="utf-8")
+    module_dir = tmp_path / "MODULES"
+    module_dir.mkdir()
+    (module_dir / "notes.txt").write_text("not Java", encoding="utf-8")
+    result = subprocess.run(
+        ["java", "--add-modules", "jdk.jdi", "--source", "11",
+         str(ROOT / "adapters/java/FlowViewJdi.java"), "--source", str(program),
+         "--modules-dir", str(module_dir)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert "Invalid or duplicate MODULES source" in result.stderr
+    assert not result.stdout
 
 
 def test_java_package_main_uses_declared_class_name(tmp_path: Path) -> None:

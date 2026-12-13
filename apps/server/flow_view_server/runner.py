@@ -273,7 +273,8 @@ def _java_adapter(workdir: str, limits: RunLimits) -> Adapter:
         launcher=[java, "-Xmx256m", "--add-modules", "jdk.jdi", "--source", "11"],
         script=script,
         accepts=frozenset(
-            {"--session-id", "--max-steps", "--wall-ms", "--memory-mb", "--output-bytes"}
+            {"--session-id", "--max-steps", "--wall-ms", "--memory-mb", "--output-bytes",
+             "--modules-dir"}
         ),
         address_space_rlimit=False,
     )
@@ -428,8 +429,6 @@ class Runner:
         if self.request.expand is not None and self.request.language not in {"python", "javascript"}:
             raise ValueError(f"{self.request.language} cannot expand collapsed loops yet.")
         modules = validate_workspace(self.request.language, self.request.modules)
-        if modules and self.request.language not in {"python", "javascript", "c", "cpp"}:
-            raise ValueError(f"{self.request.language} workspace execution is not available yet.")
         self._workdir = tempfile.mkdtemp(prefix="flow_view_run_")
         limits = self.request.limits
         adapter = adapter_for(self.request.language, self._workdir, limits)

@@ -1004,6 +1004,246 @@ class TestCppWorkspace:
         assert missing["events"][-1]["status"] == "error"
 
 
+@pytest.mark.skipif(
+    not __import__("shutil").which("java") or not __import__("shutil").which("javac"),
+    reason="Java MODULES requires a JDK",
+)
+class TestJavaWorkspace:
+    def test_default_package_module_maps_unique_basename(self, client: Any) -> None:
+        source = ('public class Main {\n'
+                  ' public static void main(String[] args) { System.out.println(Helper.square(5)); }\n}\n')
+        modules = {"MODULES/Helper.java": (
+            'public class Helper {\n public static int square(int n) { return n*n; }\n}\n'
+        )}
+        result = run_program(client, source, language="java", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "25\n"
+        assert any(e["t"] == "frame_push" and e["func"] == "square"
+                   and e["path"] == "MODULES/Helper.java" for e in result["events"])
+
+    def test_step_limit_in_module_yields_valid_partial_trace(self, client: Any) -> None:
+        source = ('import MODULES.Loops;\npublic class Main {\n'
+                  ' public static void main(String[] args) { Loops.run(); }\n}\n')
+        modules = {"MODULES/Loops.java": (
+            'package MODULES;\npublic class Loops {\n'
+            ' public static void run() {\n  int n=0;\n'
+            '  while(true) { n++; }\n }\n}\n'
+        )}
+        result = run_program(client, source, language="java", modules=modules,
+                             limits={"max_steps": 100})
+        assert not result["errors"], result["errors"]
+        assert result["events"][-1]["status"] == "step_limit"
+        assert any(e["t"] == "step_line" and e["path"] == "MODULES/Loops.java"
+                   for e in result["events"])
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_invalid_path_and_missing_class_report_clear_errors(self, client: Any) -> None:
+        rejected = run_program(client, 'public class Main {}\n', language="java",
+                               modules={"MODULES/../../Evil.java": "class Evil {}"})
+        assert rejected["errors"] and "MODULES" in rejected["errors"][0]["message"]
+        assert not rejected["header"] and not rejected["events"]
+        missing = run_program(client, ('import MODULES.Missing;\npublic class Main {\n'
+                                       ' public static void main(String[] args) {}\n}\n'),
+                              language="java", modules={"MODULES/Other.java":
+                                                        'package MODULES;\npublic class Other {}\n'})
+        assert not missing["errors"], missing["errors"]
+        assert any(e["t"] == "note" and "MODULES.Missing" in e["text"]
+                   for e in missing["events"])
+        assert missing["events"][-1]["status"] == "error"
+
+    def test_objects_arrays_and_collections_are_observed_in_module(self, client: Any) -> None:
+        source = ('import MODULES.Structures;\npublic class Main {\n'
+                  ' public static void main(String[] args) {\n'
+                  '  System.out.println(Structures.run());\n }\n}\n')
+        modules = {"MODULES/Structures.java": (
+            'package MODULES;\nimport java.util.*;\npublic class Structures {\n'
+            ' static class Node { int value; Node next; Node(int n) { value=n; } }\n'
+            ' public static int run() {\n'
+            '  Node a=new Node(1), b=new Node(2); a.next=b;\n'
+            '  int[] numbers={1,2};\n'
+            '  ArrayList<Integer> list=new ArrayList<>(); list.add(3);\n'
+            '  HashMap<String,Integer> map=new HashMap<>(); map.put("x",4);\n'
+            '  return a.next.value+numbers[1]+list.get(0)+map.get("x");\n }\n}\n'
+        )}
+        result = run_program(client, source, language="java", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "11\n"
+        assert any(e["t"] == "frame_push" and e["func"] == "run"
+                   and e["path"] == "MODULES/Structures.java" for e in result["events"])
+        assert any(e["t"] == "obj_new" and e["kind"] == "array" for e in result["events"])
+        assert any(e["t"] == "obj_set" and e["key"] == "next"
+                   and e["value"].get("ref") for e in result["events"])
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    @pytest.mark.parametrize("reader", ["Scanner", "BufferedReader"])
+    def test_module_input_is_attributed_to_calling_file(self, client: Any, reader: str) -> None:
+        source = ('import MODULES.Reader;\npublic class Main {\n'
+                  ' public static void main(String[] args) throws Exception {\n'
+                  '  System.out.println(Reader.read());\n }\n}\n')
+        snippet = ('import java.util.Scanner;\n'
+                   'Scanner input=new Scanner(System.in);\nreturn input.nextLine();'
+                   if reader == "Scanner" else
+                   'import java.io.*;\n'
+                   'BufferedReader input=new BufferedReader(new InputStreamReader(System.in));\n'
+                   'return input.readLine();')
+        imports, body = snippet.split("\n", 1)
+        modules = {"MODULES/Reader.java": (
+            'package MODULES;\n' + imports + '\npublic class Reader {\n'
+            ' public static String read() throws Exception {\n  ' + body + '\n }\n}\n'
+        )}
+        result = run_program(client, source, language="java", modules=modules, stdin="Ada\n")
+        assert not result["errors"], result["errors"]
+        assert [e["text"] for e in result["events"] if e["t"] == "stdin_response"] == ["Ada"]
+        assert any(e["t"] == "stdin_request" and e["path"] == "MODULES/Reader.java"
+                   for e in result["events"])
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "Ada\n"
+
+    def test_module_exception_raise_and_main_catch_paths(self, client: Any) -> None:
+        source = ('import MODULES.Failure;\npublic class Main {\n'
+                  ' public static void main(String[] args) {\n'
+                  '  try { Failure.fail(); } catch(IllegalArgumentException error) '
+                  '{ System.out.print("caught"); }\n }\n}\n')
+        modules = {"MODULES/Failure.java": (
+            'package MODULES;\npublic class Failure {\n'
+            ' public static void fail() {\n'
+            '  throw new IllegalArgumentException("module failure");\n }\n}\n'
+        )}
+        result = run_program(client, source, language="java", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "caught"
+        assert any(e["t"] == "exception_raise" and e["path"] == "MODULES/Failure.java"
+                   for e in result["events"])
+        assert any(e["t"] == "exception_catch" and e["path"] == "Main.java"
+                   for e in result["events"])
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_uncaught_module_exception_keeps_file_aware_stack(self, client: Any) -> None:
+        source = ('import MODULES.Failure;\npublic class Main {\n'
+                  ' public static void main(String[] args) { Failure.fail(); }\n}\n')
+        modules = {"MODULES/Failure.java": (
+            'package MODULES;\npublic class Failure {\n'
+            ' public static void fail() {\n'
+            '  throw new IllegalArgumentException("module failure");\n }\n}\n'
+        )}
+        result = run_program(client, source, language="java", modules=modules)
+        assert not result["errors"], result["errors"]
+        uncaught = next(e for e in result["events"] if e["t"] == "exception_uncaught")
+        assert any(frame["path"] == "MODULES/Failure.java" for frame in uncaught["stack"])
+        assert result["events"][-1]["status"] == "error"
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_branch_and_counted_loop_are_attributed_to_module(self, client: Any) -> None:
+        source = ('import MODULES.Calculations;\npublic class Main {\n'
+                  ' public static void main(String[] args) {\n'
+                  '  System.out.println(Calculations.sum(300));\n }\n}\n')
+        modules = {"MODULES/Calculations.java": (
+            'package MODULES;\npublic class Calculations {\n'
+            ' public static int sum(int n) {\n'
+            '  if (n > 0) {\n   int i=0;\n   int total=0;\n'
+            '   for (; i<300; i++) {\n    total += i;\n   }\n'
+            '   return total;\n  }\n  return 0;\n }\n}\n'
+        )}
+        result = run_program(client, source, language="java", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "44850\n"
+        assert any(e["t"] == "branch" and e["path"] == "MODULES/Calculations.java"
+                   and e["line"] == 4 and e["outcome"] == "taken" for e in result["events"])
+        assert any(e["t"] == "collapse" and e["iterations"] >= 100 for e in result["events"])
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_module_static_field_and_class_method_are_visible(self, client: Any) -> None:
+        source = ('import MODULES.State;\npublic class Main {\n'
+                  ' public static void main(String[] args) {\n'
+                  '  System.out.println(State.add(3));\n }\n}\n')
+        modules = {"MODULES/State.java": (
+            'package MODULES;\npublic class State {\n public static int count=0;\n'
+            ' public static int add(int n) {\n  count+=n;\n  return count;\n }\n}\n'
+        )}
+        result = run_program(client, source, language="java", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "3\n"
+        assert any(e["t"] == "frame_push" and e["func"] == "add"
+                   and e["path"] == "MODULES/State.java" for e in result["events"])
+        assert any(e["t"] == "var_set" and e["name"] == "count" and e["scope"] == "static"
+                   and e["value"] == {"prim": 3} for e in result["events"])
+
+    def test_packaged_main_and_crlf_module_hashes_are_exact(self, client: Any) -> None:
+        source = ('package demo;\r\nimport MODULES.Calculations;\r\npublic class Main {\r\n'
+                  ' public static void main(String[] args) {\r\n'
+                  '  System.out.println(Calculations.square(5));\r\n }\r\n}\r\n')
+        modules = {"MODULES/Calculations.java": (
+            'package MODULES;\r\npublic class Calculations {\r\n'
+            ' public static int square(int n) { return n*n; }\r\n}\r\n'
+        )}
+        result = run_program(client, source, language="java", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "25\n"
+        assert any(e["t"] == "frame_push" and e["func"] == "main" and e["path"] == "Main.java"
+                   for e in result["events"])
+        assert any(e["t"] == "frame_push" and e["func"] == "square"
+                   and e["path"] == "MODULES/Calculations.java" for e in result["events"])
+        for item in result["header"]["session"]["source_files"]:
+            text = source if item["path"] == "Main.java" else modules[item["path"]]
+            assert item["sha256"] == hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def test_same_filename_in_distinct_packages_keeps_source_identity(self, client: Any) -> None:
+        source = ('import MODULES.left.Helper;\npublic class Main {\n'
+                  ' public static void main(String[] args) {\n'
+                  '  System.out.println(Helper.value()+MODULES.right.Helper.value());\n }\n}\n')
+        modules = {
+            "MODULES/left/Helper.java": ('package MODULES.left;\npublic class Helper {\n'
+                                         ' public static int value() { return 10; }\n}\n'),
+            "MODULES/right/Helper.java": ('package MODULES.right;\npublic class Helper {\n'
+                                          ' public static int value() { return 20; }\n}\n'),
+        }
+        result = run_program(client, source, language="java", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "30\n"
+        helpers = [e for e in result["events"] if e["t"] == "frame_push" and e["func"] == "value"]
+        assert {e["path"] for e in helpers} == set(modules)
+        assert {e["path"] for e in result["events"] if e["t"] == "step_line"
+                and e["path"] in modules} == set(modules)
+        trace = {"schema": result["header"]["schema"],
+                 "session": result["header"]["session"], "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+    def test_compiles_imports_and_traces_a_module(self, client: Any) -> None:
+        source = ('import MODULES.Calculations;\npublic class Main {\n'
+                  ' public static void main(String[] args) {\n'
+                  '  System.out.println(Calculations.square(5));\n }\n}\n')
+        modules = {"MODULES/Calculations.java": (
+            'package MODULES;\npublic class Calculations {\n'
+            ' public static int square(int n) {\n  int result=n*n;\n  return result;\n }\n}\n'
+        )}
+        result = run_program(client, source, language="java", modules=modules)
+        assert not result["errors"], result["errors"]
+        assert "".join(e["text"] for e in result["events"] if e["t"] == "stdout") == "25\n"
+        header = result["header"]["session"]
+        assert {f["path"] for f in header["source_files"]} == {"Main.java", *modules}
+        for item in header["source_files"]:
+            text = source if item["path"] == "Main.java" else modules[item["path"]]
+            assert item["sha256"] == hashlib.sha256(text.encode("utf-8")).hexdigest()
+        assert any(e["t"] == "frame_push" and e["func"] == "square"
+                   and e["path"] == "MODULES/Calculations.java" for e in result["events"])
+        assert any(e["t"] == "step_line" and e["path"] == "MODULES/Calculations.java"
+                   and e["line"] == 4 for e in result["events"])
+        assert any(e["t"] == "var_set" and e["name"] == "result"
+                   and e["value"] == {"prim": 25} for e in result["events"])
+        trace = {"schema": result["header"]["schema"], "session": header,
+                 "events": result["events"]}
+        assert validate_trace(trace).valid and check_trace_invariants(trace).valid
+
+
 class TestPythonWorkspace:
     def test_imports_user_modules_and_reports_their_source(self, client: Any) -> None:
         modules = {
