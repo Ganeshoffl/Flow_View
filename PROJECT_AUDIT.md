@@ -39,6 +39,8 @@ Authoritative sources: `README.md`, `.kiro/specs/flow-view/{requirements,design,
 
 - Java MODULES local gate (2026-12-13, Windows; Linux CI pending): the JDK compiles `Main.java` and all bounded `.java` module sources with packages/imports and debug symbols into the isolated workspace; JDI reports source-aware frames, steps, variable/static changes, branch/fold events, exceptions, stdin requests and partial step-limit traces. The adapter rejects symlink/path escapes and unrecognized files independently of the server. Focused direct/server tests include nested and same-basename packages, default-package class mapping, CRLF SHA-256, module input/heap/limits and compile diagnostics. Full Python/schema/native/Java/server/conformance pytest suite passes (two symlink-permission skips); one earlier server suite emitted Windows asyncio transport finalizer warnings. Schema/typecheck/build, 80/80 corpus, backend comparison, 1732/1732 Vitest, web build and scoped Ruff F pass. A newly built wheel installed outside the checkout passes Java MODULES plus all prior adapters and workspace smoke cases. Headless Edge created and ran two nested Java module files at phone width, followed both source paths, inverted/replayed steps and reopened editable workspace and non-executing saved trace with zero page errors. The screenshot showed valid stacked panes, call stack and active module line. Java checkpoint `dd375d7cafcc284392a8518095ccb8bf9dfaccab` matched the remote hash, but Linux CI run `49133304546` failed the new symlink test's expectation (`symbolic` versus the actual correct `symlinks` diagnostic); the assertion was corrected to match the exact rejection message. **Linux CI recheck pending; no Java MODULES completion claim yet.**
 
+- Java MODULES Linux gate (2026-12-13): corrected symlink-test assertion in `6820300910815754f193749706e1d314864b60ed` matched `git ls-remote`; GitHub Actions run `49138114085` completed **success**. Five-language MODULES execution, replay and installed-wheel checks pass on the tested Windows/Linux platforms. macOS and adversarial isolation are not claimed.
+
 ## Requirement-to-implementation matrix
 
 Statuses indicate verified behavior in this Windows environment, not promises in source comments. A row marked Partial may contain substantial working code.
@@ -60,14 +62,14 @@ Statuses indicate verified behavior in this Windows environment, not promises in
 | Source/stack/heap/timeline views | `apps/web/`, `packages/renderers/` | Partial | 18 browser fixture replay gates and live Python recursion pass; all-language visualization pending |
 | Playback/seek and history | `packages/trace-store/`, `apps/web/` | Partial | 100k cold store seek <50 ms passes; browser first jump 61 ms and import responsiveness open |
 | Loop folding at scale / FR-34 | Python/JS collapse, server, `apps/web/src/expandRun.ts` | Partial | Python/JS bounded reruns and original restoration pass Windows and Linux CI; C/C++/Java expansion and million-loop UI open |
-| User-managed MODULES multi-file workspace | Explorer/server guard, Python tracer, JS linker, native GDB and Java JDI adapters | Partial | All five languages pass local browser/wheel/full gates; Java remote SHA and Linux CI pending |
+| User-managed MODULES multi-file workspace | Explorer/server guard, Python tracer, JS linker, native GDB and Java JDI adapters | Complete | All five languages pass Windows browser/wheel/full gates and Linux CI; macOS and hostile-code isolation remain open |
 | Offline Lite/PWA Python and JS | no worker engine or Lite build | Missing | Pyodide, JS worker, local assets, service worker, offline gate |
 | Full CLI/wheel | `flow-view` script, bundled web and all five language adapters | Partial | Installed wheel JS/C/C++/Java socket smoke passes outside checkout; clean-venv and other-platform validation open |
 | Saved sessions/trace import/export | `apps/web/src/traceFiles.ts`, run-mode controls | Complete | 64 MB file ceiling; local browser save/reopen without a new run verified; no separate session list/autosave |
 | Accessibility and responsive UI | React UI, renderer CSS, `scripts/verify-layout.py` | Partial | Five Edge viewports and five live languages pass locally; screen-reader audit, cross-browser checks and Linux CI open |
 | CI, cross-platform lint and security | `.github/workflows/ci.yml`, guard reporting | Partial | Windows CI, pinned compatible dev dependencies, existing lint backlog, honest isolation limits |
 
-**Verified requirement progress:** 8 of 21 matrix rows independently pass their currently applicable automated and browser gates in this Windows environment (~38%). The other 13 rows retain open gates; `Complete` does not waive other-platform checks. No project-wide completion claim is made.
+**Verified requirement progress:** 9 of 21 matrix rows independently pass their currently applicable automated and browser gates in this Windows environment (~43%). The other 12 rows retain open gates; `Complete` does not waive other-platform checks. No project-wide completion claim is made.
 
 ## Known blockers and fidelity limits
 

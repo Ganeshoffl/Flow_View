@@ -329,9 +329,9 @@ all five languages pass their remote CI gates.
       native/server/browser/wheel/full gates and Linux CI run `47678094580` passed.
 - [x] C++ `.cpp`/`.cc` plus local header compilation, linking and debugger cross-file stepping:
       `c430ea8`, Windows native/server/browser/wheel/full and Linux CI `48605206739` passed.
-- [ ] Java multi-source compilation, packages/classes and JDI cross-file stepping: Windows direct,
-      server, browser, wheel and full gates passed 2026-12-13; `dd375d7` matched remote but Linux
-      CI `49133304546` failed a symlink-test diagnostic typo; corrected assertion recheck pending.
+- [x] Java multi-source compilation, packages/classes and JDI cross-file stepping: Windows direct,
+      server, browser, wheel and full gates passed 2026-12-13; after correcting a symlink-test
+      diagnostic expectation, `6820300` matched remote and Linux CI `49138114085` passed.
 - [ ] Professional repository cleanup only after files are proven unnecessary.
 
 **Each language gate:** workspace security and persistence, real import/compilation, valid per-file
